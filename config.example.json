@@ -1,0 +1,12 @@
+{
+  "inheritPiAcpEnv": false,
+  "timeoutMs": 600000,
+  "permission": {
+    "mode": "default",
+    "reviewer": { "type": "main", "thinkingLevel": "low" },
+    "preauthorize": { "fallback": "manual", "scope": "task" },
+    "audit": { "enabled": true }
+  },
+  "usage": { "autoRefresh": true, "intervalSeconds": 300, "onStartup": true, "afterTask": true, "timeoutMs": 20000 },
+  "ui": { "status": true, "model": true, "proxy": true, "permission": true, "quota": false, "resetCountdown": false, "elapsed": true, "approvalCounts": false, "widget": true, "taskPlacement": "belowEditor", "taskMaxRows": 3, "taskKeepRecent": false, "statusPlacement": "footer", "collapseOutput": true }
+}

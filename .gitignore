@@ -1,0 +1,13 @@
+node_modules/
+temp_files_agent/
+*.tgz
+*.log
+logs/
+.cache/
+.npm/
+.npm-cache/
+.pi/
+.env
+.env.*
+.DS_Store
+Thumbs.db
