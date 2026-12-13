@@ -9,7 +9,8 @@ export interface UrlRule { kind: "fetch"; url: string; }
 export type PermissionRule = FileRule | CommandRule | UrlRule;
 export interface PermissionSettings { mode?: PermissionMode; reviewer?: ReviewerSettings; preauthorize?: { fallback?: PermissionFallback; scope?: "task" }; audit?: { enabled?: boolean }; deny?: PermissionRule[]; }
 export interface ApprovalDecision { decision: "allow_once" | "allow_always" | "reject_once" | "reject_always" | "ask_user"; reason: string; requiresHuman: boolean; }
-export interface ApprovalAudit { time: string; sessionId: string; tool: string; kind: string; scope: string[]; mode: PermissionMode; source: "user" | "whitelist" | "agent" | "deny" | "cache"; decision: string; reason: string; optionId?: string; requestHash: string; }
+export interface ApprovalReviewAttempt { reviewer: "main" | "subagent" | "pi-subagents"; outcome: "decided" | "deferred" | "failed"; decision?: ApprovalDecision["decision"]; reason: string; }
+export interface ApprovalAudit { reviewer?: ApprovalReviewAttempt["reviewer"]; reviewAttempts?: ApprovalReviewAttempt[]; time: string; sessionId: string; tool: string; kind: string; scope: string[]; mode: PermissionMode; source: "user" | "whitelist" | "agent" | "deny" | "cache"; decision: string; reason: string; optionId?: string; requestHash: string; }
 export interface ApprovalCounts { whitelisted: number; autoApproved: number; agentApproved: number; rejected: number; manual: number; }
 export function permissionMode(value: string): PermissionMode {
   const mode = value === "preauthorize" ? "preauth" : value;

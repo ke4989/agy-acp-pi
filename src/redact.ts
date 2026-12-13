@@ -1,9 +1,9 @@
 const secret = /^(?:authorization|cookie|credentials?|password|private[_-]?key|secret|token|api[_-]?key|access[_-]?token|refresh[_-]?token)$/i;
 export function redactText(value: string): string {
   return value.replace(/\bBearer\s+[^\s"']+/gi, "Bearer [redacted]")
-    .replace(/((?:--)?(?:api[_-]?key|access[_-]?token|password|secret|token)[\s=:]+)[^\s"']+/gi, "$1[redacted]")
+    .replace(/((?:--)?(?:api[_-]?key|(?:access|refresh|id)[_-]?token|client[_-]?secret|code[_-]?verifier|password|secret|token)[\s=:]+)[^\s"']+/gi, "$1[redacted]")
     .replace(/(https?:\/\/)[^/@\s]+:[^/@\s]+@/gi, "$1[redacted]@")
-    .replace(/([?&](?:key|token|secret|password|api_key)=)[^&\s]+/gi, "$1[redacted]");
+    .replace(/([?&](?:key|token|secret|password|api_key|access_token|refresh_token|id_token|client_secret|code|state|code_verifier)=)[^&\s]+/gi, "$1[redacted]");
 }
 export function redact(value: unknown, depth = 0): unknown {
   if (depth > 8) return "[depth omitted]";

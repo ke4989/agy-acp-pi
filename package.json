@@ -1,7 +1,7 @@
 {
   "name": "agy-acp-pi",
-  "version": "0.1.0",
-  "description": "Google Antigravity ACP delegation for Pi with a unified control panel, permission governance and shared quota visualization",
+  "version": "0.1.1",
+  "description": "Google Antigravity ACP delegation for Pi with a unified control panel, permission governance, shared quota visualization, flexible proxy configuration, and customizable task and status bar displays.",
   "type": "module",
   "license": "MIT",
   "author": "ke4989",

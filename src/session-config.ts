@@ -25,9 +25,17 @@ export function available(options: ConfigOption[], kind: "model" | "effort"): st
   const item = selector(options, kind);
   return item ? values(item).map(option => `${option.name} [${option.value}]`).join(", ") || "(no selectable values)" : "(server did not expose a selector)";
 }
+export function containsWords(value: string, query: string): boolean {
+  const remaining = normalize(value).split(" ");
+  for (const word of normalize(query).split(" ")) {
+    const index = remaining.indexOf(word);
+    if (index < 0) return false;
+    remaining.splice(index, 1);
+  }
+  return true;
+}
 function matches(item: SelectOption, query: string): boolean {
-  const words = normalize(query).split(" ");
-  return [item.value, item.name].some(value => words.every(word => normalize(value).split(" ").includes(word)));
+  return [item.value, item.name].some(value => containsWords(value, query));
 }
 export function matchValue(option: ConfigOption, requested: string): SelectOption {
   const all = values(option);
@@ -35,8 +43,7 @@ export function matchValue(option: ConfigOption, requested: string): SelectOptio
   const exact = all.filter(item => normalize(item.value) === query || normalize(item.name) === query);
   let found = exact.length ? exact : all.filter(item => matches(item, requested));
   if (!exact.length && found.length > 1) {
-    const words = query.split(" ");
-    const primary = found.filter(item => words.every(word => normalize(item.name.replace(/\([^)]*\)/g, "")).split(" ").includes(word)));
+    const primary = found.filter(item => containsWords(item.name.replace(/\([^)]*\)/g, ""), requested));
     if (primary.length === 1) found = primary;
   }
   if (found.length !== 1) throw new Error(`${found.length ? "Ambiguous" : "Unavailable"} ${option.name}: ${requested}. Available: ${all.map(item => `${item.name} [${item.value}]`).join(", ")}`);

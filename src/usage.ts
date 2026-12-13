@@ -1,18 +1,21 @@
 import type { AgentConfig } from "./config.ts";
-import { runCli, type CliResult } from "./cli.ts";
-import { normalize, splitRequest } from "./session-config.ts";
+import { runCli } from "./cli.ts";
+import { AgentAccess, AuthenticationRequiredError, AuthenticationCheckUnavailableError, authenticationFailure } from "./agent-access.ts";
+import { executionKey } from "./settings.ts";
+import { containsWords, splitRequest } from "./session-config.ts";
 import { redactText } from "./redact.ts";
 export interface UsagePreferences { autoRefresh?: boolean; intervalSeconds?: number; onStartup?: boolean; afterTask?: boolean; timeoutMs?: number; }
 export interface QuotaBucket { id: string; name: string; window: string; remainingFraction?: number; remainingCount?: number; resetAt?: string; exhausted?: boolean; }
 export interface QuotaGroup { name: string; description?: string; models: string[]; buckets: QuotaBucket[]; }
 export interface UsageData { groups: QuotaGroup[]; fetchedAt: string; source: string; credits?: unknown; }
-export interface UsageSnapshot { data?: UsageData; loading: boolean; stale: boolean; error?: string; lastAttemptAt?: string; failures: number; }
+export type UsageRefreshSource = "manual" | "startup" | "timer" | "after-task";
+export interface UsageSnapshot { data?: UsageData; loading: boolean; stale: boolean; error?: string; lastAttemptAt?: string; failures: number; backgroundPaused?: boolean; pauseReason?: "authentication" | "auth-check-unavailable"; nextRetryAt?: string; lastSource?: UsageRefreshSource; }
 export function parseUsage(raw: string, fetchedAt = new Date().toISOString()): UsageData {
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { throw new Error("Unsupported official AGY usage JSON schema: invalid JSON; no quota values were inferred"); }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Unsupported official AGY usage JSON schema: expected an object; no quota values were inferred");
+  try { parsed = JSON.parse(raw); } catch { if (authenticationFailure(raw)) throw new AuthenticationRequiredError("AGY authentication required"); throw new Error("Unsupported official AGY usage JSON schema: invalid JSON"); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Unsupported official AGY usage JSON schema: expected an object");
   const body = parsed as Record<string, unknown>;
-  if (body.status !== "SUCCESS") throw new Error("AGY usage returned non-success status: " + String(body.status));
+  if (body.status !== "SUCCESS") throw new Error("AGY usage returned non-success status: " + String(body.status) + " " + redactText(JSON.stringify(body.error ?? body.message ?? "")).slice(0, 1000));
   const command = body.command as { name?: string; data?: { groups?: unknown; credits?: unknown } } | undefined;
   if (command?.name !== "usage" || !Array.isArray(command.data?.groups)) throw new Error("Unsupported official AGY usage JSON schema; no quota values were inferred");
   const groups = command.data.groups.map((value: unknown): QuotaGroup => {
@@ -40,8 +43,8 @@ export function parseUsage(raw: string, fetchedAt = new Date().toISOString()): U
 }
 export function quotaGroup(data: UsageData | undefined, model: string | undefined): QuotaGroup | undefined {
   if (!data || !model) return undefined;
-  const query = normalize(splitRequest(model, undefined).model ?? model).split(" ");
-  const groups = data.groups.filter(group => group.models.some(name => { const words = normalize(name).split(" "); return query.every(word => words.includes(word)); }));
+  const query = splitRequest(model, undefined).model ?? model;
+  const groups = data.groups.filter(group => group.models.some(name => containsWords(name, query)));
   return groups.length === 1 ? groups[0] : undefined;
 }
 export function countdown(time: string | undefined, now = Date.now()): string {
@@ -62,39 +65,64 @@ export class UsageService {
   #timer?: NodeJS.Timeout;
   #controller?: AbortController;
   #stopped = false;
-  constructor(readonly config: () => AgentConfig, readonly preferences: () => UsagePreferences, readonly changed: () => void = () => {}, readonly cli: typeof runCli = runCli) {}
-  start(): void { this.#stopped = false; if (this.preferences().onStartup !== false) void this.refresh(); else this.schedule(); }
+  #started = false;
+  #retryAt = 0;
+  #versionKey?: string;
+  constructor(readonly config: () => AgentConfig, readonly preferences: () => UsagePreferences, readonly changed: () => void = () => {}, readonly cli: typeof runCli = runCli, readonly access?: AgentAccess) {}
+  start(): void { if (this.#started || this.#stopped) return; this.#started = true; if (this.preferences().onStartup !== false) void this.refresh("startup"); else this.schedule(); }
   schedule(): void {
     if (this.#timer) clearTimeout(this.#timer);
-    if (this.#stopped || this.preferences().autoRefresh === false) return;
+    this.#timer = undefined;
+    if (!this.#started || this.#stopped || this.#snapshot.backgroundPaused || this.preferences().autoRefresh === false) return;
     const interval = (this.preferences().intervalSeconds ?? 300) * 1000;
-    const backoff = Math.min(8, 2 ** this.snapshot.failures);
-    this.#timer = setTimeout(() => { void this.refresh(); }, interval * backoff); this.#timer.unref();
+    this.#timer = setTimeout(() => { this.#timer = undefined; void this.refresh("timer"); }, Math.max(interval, this.#retryAt - Date.now())); this.#timer.unref();
   }
-  get(refresh = false): Promise<UsageSnapshot> { return refresh || !this.snapshot.data ? this.refresh() : Promise.resolve(this.snapshot); }
-  refresh(): Promise<UsageSnapshot> {
-    if (this.#inflight) return this.#inflight;
+  pauseAuthentication(message: string): void {
+    this.#snapshot = { ...this.#snapshot, stale: true, backgroundPaused: true, pauseReason: "authentication", error: message };
+    this.#controller?.abort(); this.schedule(); if (!this.#stopped) this.changed();
+  }
+  get(refresh = false): Promise<UsageSnapshot> { return refresh || !this.snapshot.data && !this.snapshot.backgroundPaused ? this.refresh() : Promise.resolve(this.snapshot); }
+  refresh(source: UsageRefreshSource = "manual"): Promise<UsageSnapshot> {
     if (this.#stopped) return Promise.resolve(this.snapshot);
-    this.#inflight = this.#query().finally(() => { this.#inflight = undefined; this.schedule(); });
+    if (this.#inflight) return this.#inflight;
+    if (source !== "manual" && (this.#snapshot.backgroundPaused || Date.now() < this.#retryAt)) return Promise.resolve(this.snapshot);
+    this.#inflight = this.#query(source).finally(() => { this.#inflight = undefined; this.schedule(); });
     return this.#inflight;
   }
-  async #query(): Promise<UsageSnapshot> {
-    this.#controller = new AbortController(); this.#snapshot.loading = true; this.#snapshot.lastAttemptAt = new Date().toISOString(); this.changed();
+  async #query(source: UsageRefreshSource): Promise<UsageSnapshot> {
+    const controller = new AbortController(); this.#controller = controller;
+    this.#snapshot = { ...this.#snapshot, loading: true, lastSource: source, lastAttemptAt: new Date().toISOString() }; this.changed();
+    let config: AgentConfig | undefined;
     try {
-      const config = this.config(); const signal = this.#controller.signal; const timeout = this.preferences().timeoutMs ?? 20000;
-      if (!this.version) this.version = (await this.cli(config, ["--version"], signal, timeout)).stdout.trim();
-      const match = /(?:^|\s)(\d+)\.(\d+)\.(\d+)/.exec(this.version);
+      config = this.config(); const signal = controller.signal; const timeout = this.preferences().timeoutMs ?? 20000;
+      const key = executionKey(config, {}); if (key !== this.#versionKey) { this.version = undefined; this.#versionKey = key; }
+      const run = (args: string[]) => this.access ? this.access.run(config!, args, "usage:" + source, signal, timeout) : this.cli(config!, args, signal, timeout);
+      if (!this.version) this.version = (await run(["--version"])).stdout.trim();
+      const match = /(?:^|\s)v?(\d+)\.(\d+)\.(\d+)/i.exec(this.version);
       if (!match) throw new Error("Could not determine AGY CLI version for official usage capability");
+      const authenticationChecked = await this.access?.ensure(config, "usage:" + source, signal, source !== "manual", timeout);
+      signal.throwIfAborted();
       const newer = Number(match[1]) > 1 || Number(match[2]) > 5 || Number(match[2]) === 5 && Number(match[3]) >= 22;
       const args = newer ? ["usage", "--json"] : ["-p", "/usage", "--output-format", "json"];
-      const result = await this.cli(config, args, signal, timeout);
+      const result = await run(args);
       let data: UsageData;
       try { data = parseUsage(result.stdout); }
-      catch (error) { throw new Error(`AGY ${this.version} (${args.join(" ")}) quota response could not be parsed: ${error instanceof Error ? error.message : String(error)}. Quota unavailable; any previous values remain cached and stale. Check the official CLI version and report the schema change.`); }
-      if (!this.#stopped) this.#snapshot = { data, loading: false, stale: false, failures: 0, lastAttemptAt: this.#snapshot.lastAttemptAt };
-    } catch (error) { if (!this.#stopped) this.#snapshot = { ...this.#snapshot, loading: false, stale: true, error: redactText(error instanceof Error ? error.message : String(error)), failures: this.#snapshot.failures + 1 }; }
-    finally { if (this.#stopped) this.#snapshot.loading = false; else this.changed(); this.#controller = undefined; }
+      catch (error) {
+        if (error instanceof AuthenticationRequiredError || authenticationFailure(error)) throw error;
+        throw new Error(`AGY ${this.version} (${args.join(" ")}) quota response could not be parsed: ${error instanceof Error ? error.message : String(error)}. Quota unavailable; any previous values remain cached and stale. Check the official CLI version and report the schema change.`);
+      }
+      if (!this.#stopped && !signal.aborted) { this.#retryAt = 0; this.#snapshot = { data, loading: false, stale: false, failures: 0, lastSource: source, lastAttemptAt: this.#snapshot.lastAttemptAt, ...(authenticationChecked === false ? { backgroundPaused: true, pauseReason: "auth-check-unavailable" as const } : {}) }; }
+    } catch (error) {
+      if (!this.#stopped && !controller.signal.aborted) {
+        const authentication = error instanceof AuthenticationRequiredError || authenticationFailure(error);
+        const unavailable = error instanceof AuthenticationCheckUnavailableError;
+        const failures = this.#snapshot.failures + 1;
+        this.#retryAt = Date.now() + (this.preferences().intervalSeconds ?? 300) * 1000 * Math.min(8, 2 ** failures);
+        this.#snapshot = { ...this.#snapshot, loading: false, stale: true, error: redactText(error instanceof Error ? error.message : String(error)), failures, nextRetryAt: new Date(this.#retryAt).toISOString(), ...(authentication || unavailable ? { backgroundPaused: true, pauseReason: authentication ? "authentication" : "auth-check-unavailable" } : {}) };
+        if (authentication && config) this.access?.failed(config, error);
+      }
+    } finally { this.#snapshot.loading = false; if (!this.#stopped) this.changed(); this.#controller = undefined; }
     return this.snapshot;
   }
-  async stop(): Promise<void> { this.#stopped = true; if (this.#timer) clearTimeout(this.#timer); this.#controller?.abort(); await this.#inflight; }
+  async stop(): Promise<void> { this.#stopped = true; if (this.#timer) clearTimeout(this.#timer); this.#timer = undefined; this.#controller?.abort(); await this.#inflight; }
 }

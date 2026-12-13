@@ -7,15 +7,18 @@ import { SerialQueue } from "./serial-queue.ts";
 import { AGY_SESSION_ENTRY_TYPE, createSessionBinding, createSessionReset, resolveSessionBinding } from "./session-binding.ts";
 import { executionKey, inheritedPort, proxyLabel, readSettings, saveSettings, withProxy, type Settings } from "./settings.ts";
 import { explicitModeAllowed, permissionLaunch } from "./permission-config.ts";
-import { permissionLabel, permissionMode, type PermissionFallback, type PermissionMode } from "./permission-types.ts";
+import { permissionLabel, permissionMode, type PermissionFallback, type PermissionMode, type ReviewerSettings } from "./permission-types.ts";
 import { PermissionManager } from "./permission-manager.ts";
 import { createInference } from "./reviewer.ts";
+import { createManagedInference } from "./managed-reviewer.ts";
 import { AcpCancelledError, isCancellation } from "./errors.ts";
 import { normalizedText } from "./tool-renderer.ts";
-import { truncateToWidth } from "@earendil-works/pi-tui";
+import { DisplayLayout } from "./display-layout.ts";
+import type { AgentAccess } from "./agent-access.ts";
 import { redactText } from "./redact.ts";
 import { splitRequest, type Configuration } from "./session-config.ts";
-import { countdown, quotaGroup, type UsageService } from "./usage.ts";
+import type { UsageService } from "./usage.ts";
+import { quotaSummary } from "./quota-view.ts";
 import type { AcpSessionBinding } from "./session-binding.ts";
 import { reportResult, type SessionDetails } from "./delegate-result.ts";
 import { finishedTask, taskLines, visibleTasks, type TaskDetail } from "./task-details.ts";
@@ -32,6 +35,8 @@ export class AgyExecutor {
   status: TaskStatus = { state: "Idle", task: "", proxyPort: undefined, mode: "default", fallback: "manual" };
   permissions?: PermissionManager;
   usage?: UsageService;
+  access?: AgentAccess;
+  readonly layout = new DisplayLayout();
   sessionOverrides: { proxyPort?: number; proxy?: string } = {};
   lastConfiguration?: Configuration;
   session?: AcpSessionBinding;
@@ -76,9 +81,9 @@ export class AgyExecutor {
   }
   reset(): void { this.#generation++; this.session = undefined; this.pi.appendEntry(AGY_SESSION_ENTRY_TYPE, createSessionReset()); }
   cancel(): Promise<void> { return this.owner.cancel(); }
-  async shutdown(): Promise<void> { await this.owner.shutdown(); if (this.#ctx?.hasUI) { this.#ctx.ui.setWidget("agy-acp/status-above", undefined); this.#ctx.ui.setWidget("agy-acp/task", undefined); this.#ctx.ui.setStatus("agy-acp/status", undefined); } }
-  paint(): void {
-    const ctx = this.#ctx; if (!ctx?.hasUI) return;
+  async shutdown(): Promise<void> { await this.owner.shutdown(); this.layout.dispose(); }
+  statusText(): string {
+    const ctx = this.#ctx; if (!ctx?.hasUI) return "";
     const s = this.status, config = s.configuration;
     const fg = ctx.ui.theme.fg.bind(ctx.ui.theme);
     const text = (value: string) => normalizedText(value).replace(/\n/g, " ");
@@ -86,8 +91,8 @@ export class AgyExecutor {
     const effort = config ? config.appliedEffort : this.settings.effort;
     const elapsed = s.startedAt ? Math.floor((s.durationMs ?? Date.now() - s.startedAt) / 1000) + "s" : undefined;
     const ui = this.settings.ui;
-    const group = quotaGroup(this.usage?.snapshot.data, config?.appliedModel ?? this.settings.model);
-    const quota = ui?.quota ? group?.buckets.map(bucket => `${bucket.window}:${bucket.remainingFraction === undefined ? "?" : Math.round(bucket.remainingFraction * 100) + "%"}${ui.resetCountdown && bucket.resetAt ? "↻" + countdown(bucket.resetAt) : ""}`).join(" ") : undefined;
+    const snapshot = this.usage?.snapshot;
+    const quota = ui?.quota ? quotaSummary(snapshot, config?.appliedModel ?? this.settings.model, ui.resetCountdown) : undefined;
     const active = !["Idle", "Completed", "Failed", "Cancelled"].includes(s.state);
     const stateColor = s.state === "Failed" ? "error" : s.state === "Completed" ? "success" : s.state === "Waiting for permission" ? "warning" : active ? "accent" : "muted";
     const sections = [
@@ -96,22 +101,14 @@ export class AgyExecutor {
       ui?.proxy !== false && fg("dim", "proxy ") + fg("muted", proxyLabel(this.childConfig())),
       ui?.permission !== false && fg(s.mode === "skip" ? "warning" : "muted", permissionLabel(s.mode, s.fallback)),
       ui?.elapsed !== false && elapsed && fg("dim", (active ? "" : "last ") + elapsed),
-      quota && fg(this.usage?.snapshot.stale ? "dim" : "muted", (this.usage?.snapshot.stale ? "cached " : "") + quota),
+      quota && fg(snapshot?.error ? "warning" : snapshot?.stale ? "dim" : "muted", quota),
     ].filter(Boolean) as string[];
-    const status = sections.join(fg("dim", "\u2002│\u2002"));
-    if (ui?.statusPlacement === "aboveEditor") {
-      ctx.ui.setStatus("agy-acp/status", undefined);
-      ctx.ui.setWidget("agy-acp/status-above", () => ({ render: width => [truncateToWidth(status, width)], invalidate() {} }), { placement: "aboveEditor" });
-    } else {
-      ctx.ui.setWidget("agy-acp/status-above", undefined);
-      ctx.ui.setStatus("agy-acp/status", truncateToWidth(status, Math.max(1, process.stdout.columns ?? 120)));
-    }
-    if (ui?.widget !== false && visibleTasks(this.tasks, ui ?? {}).length) {
-      ctx.ui.setWidget("agy-acp/task", (tui, theme) => ({
-        render: width => taskLines(this.tasks, this.settings.ui ?? {}, width, theme, Math.min(this.settings.ui?.taskMaxRows ?? 3, Math.max(1, tui.terminal.rows - 8))),
-        invalidate() {},
-      }), { placement: ui?.taskPlacement ?? "belowEditor" });
-    } else ctx.ui.setWidget("agy-acp/task", undefined);
+    if (this.usage?.snapshot.backgroundPaused) sections.push(fg("warning", "quota paused"));
+    return sections.join(fg("dim", "\u2002│\u2002"));
+  }
+  paint(): void {
+    const ctx = this.#ctx; if (!ctx?.hasUI || this.owner.stopped) return;
+    this.layout.paint(ctx, this.settings.ui ?? {}, visibleTasks(this.tasks, this.settings.ui ?? {}).length > 0, () => this.statusText(), (width, maxRows) => taskLines(this.tasks, this.settings.ui ?? {}, width, ctx.ui.theme, maxRows));
   }
   async execute(params: DelegateParams, ctx: ExtensionContext, piSignal?: AbortSignal, onUpdate?: (result: PartialToolResult) => void, control: { inspectOnly?: boolean; bind?: boolean; manualAuthorization?: string; serverDefaults?: boolean; userSelectedMode?: boolean } = {}): Promise<DelegateResult> {
     if (!control.inspectOnly && !params.task.trim()) throw new Error("AGY task must not be blank");
@@ -139,15 +136,19 @@ export class AgyExecutor {
       const signal = combineSignals(piSignal, invocation.signal, timeout.signal);
       const current = () => invocation.isCurrent() && !signal.aborted;
       const setState = (state: State) => { if (current()) { this.status.state = state; if (record) record.state = state; this.paint(); } };
-      const manager = new PermissionManager({ mode, fallback, humanAuthorization, task: params.task, cwd: resolve(ctx.cwd), deny: this.settings.permission?.deny ?? [], infer: createInference(ctx, this.settings.permission?.reviewer ?? { type: "main", thinkingLevel: "low" }), signal, isCurrent: current, ui: ctx, onState: setState, onChange: () => this.paint(), onAudit: entry => { if (invocation.isCurrent() && this.settings.permission?.audit?.enabled !== false) this.pi.appendEntry("agy-acp/permission", entry); } });
+      const reviewer: ReviewerSettings = this.settings.permission?.reviewer ?? { type: "main", thinkingLevel: "low" };
+      const manager = new PermissionManager({ mode, fallback, humanAuthorization, task: params.task, cwd: resolve(ctx.cwd), deny: this.settings.permission?.deny ?? [], infer: createInference(ctx, reviewer), managedInfer: reviewer.type === "subagent" ? createManagedInference(this.pi, ctx, reviewer) : undefined, mainInfer: reviewer.type === "subagent" ? createInference(ctx, { type: "main", thinkingLevel: reviewer.thinkingLevel, timeoutMs: reviewer.timeoutMs }) : undefined, signal, isCurrent: current, ui: ctx, onState: setState, onChange: () => this.paint(), onAudit: entry => { if (invocation.isCurrent() && this.settings.permission?.audit?.enabled !== false) this.pi.appendEntry("agy-acp/permission", entry); } });
       this.permissions = manager;
       if (record) record.counts = manager.counts;
       const interval = setInterval(() => { if (current()) this.paint(); }, 1000); interval.unref();
       const shouldBind = control.bind ?? !control.inspectOnly;
       let configured: Configuration | undefined;
+      let call: ReturnType<AgentAccess["begin"]> | undefined;
+      let callError: unknown;
       let sessionInfo: SessionDetails = { state: "not-established", resumable: false, bound: false, child: "closed" };
       try {
         this.paint();
+        await this.access?.ensure(config, control.inspectOnly ? "acp:inspect" : "acp:task", signal);
         if (!control.inspectOnly) await manager.prepare();
         if (manager.planError && ctx.hasUI) ctx.ui.notify("AGY preauthorization unavailable: " + manager.planError + "; runtime permission fallback: " + fallback, "warning");
         const key = executionKey(config, parsed, { mode, fallback, deny: this.settings.permission?.deny ?? [] });
@@ -155,7 +156,10 @@ export class AgyExecutor {
         const binding = shouldBind ? resolveSessionBinding(ctx.sessionManager.getBranch(), { cwd: ctx.cwd, agentKey: key }) : undefined;
         this.session = binding;
         const generation = this.#generation;
+        const source = control.inspectOnly ? shouldBind ? "acp:session" : "acp:inspect" : "acp:task";
+        call = this.access?.begin(config, config.args, source);
         const result = await runAcpTask({ task: params.task, cwd: ctx.cwd, config, signal, model: parsed.model, effort: parsed.effort, inspectOnly: control.inspectOnly, sessionId: binding?.sessionId,
+          onSpawn: child => call?.spawned(child.pid),
           isCurrent: current, onState: setState,
           onConfigured: configuration => { if (current()) { configured = configuration; if (record) record.configuration = configuration; this.lastConfiguration = configuration; this.status.configuration = configuration; this.paint(); } },
           onSessionEstablished: session => { sessionInfo = { state: binding ? "resumed" : "new", id: session.sessionId, resumable: session.resumable, bound: shouldBind && session.resumable && generation === this.#generation && current(), child: "closed" }; if (shouldBind && session.resumable && current() && generation === this.#generation) { this.session = createSessionBinding(session.sessionId, resolve(ctx.cwd), key); if (!binding) this.pi.appendEntry(AGY_SESSION_ENTRY_TYPE, this.session); } },
@@ -165,12 +169,13 @@ export class AgyExecutor {
         this.status.state = control.inspectOnly ? "Idle" : "Completed";
         return { content: [{ type: "text", text: result.text }], details: { ...result.details, session: sessionInfo, durationMs: Date.now() - startedAt } };
       } catch (error) {
+        callError = error; this.access?.failed(config, error);
         const wasCancelled = isCancellation(error) || signal.aborted;
         const message = timeout.signal.aborted ? `AGY timed out after ${taskTimeout}ms` : redactText(error instanceof Error ? error.message : String(error));
         this.status.state = wasCancelled && !timeout.signal.aborted ? "Cancelled" : "Failed";
         this.status.error = message;
         return { content: [{ type: "text", text: this.status.state === "Cancelled" ? "AGY delegation cancelled." : "AGY delegation failed: " + message }], details: { agent: config.label, cwd: resolve(ctx.cwd), updates: [], configuration: configured, session: sessionInfo, durationMs: Date.now() - startedAt, ...(this.status.state === "Cancelled" ? { cancelled: true } : { outcome: "failed" }) }, isError: this.status.state === "Failed" };
-      } finally { clearTimeout(timeoutTimer); clearInterval(interval); this.status.durationMs = Date.now() - startedAt; if (record) { record.state = this.status.state; record.durationMs = this.status.durationMs; record.finishedAt = Date.now(); } this.paint(); manager.finish(); if (!control.inspectOnly && this.settings.usage?.afterTask !== false) void this.usage?.refresh(); }
+      } finally { call?.finish(callError); clearTimeout(timeoutTimer); clearInterval(interval); this.status.durationMs = Date.now() - startedAt; if (record) { record.state = this.status.state; record.durationMs = this.status.durationMs; record.finishedAt = Date.now(); } this.paint(); manager.finish(); if (!control.inspectOnly && this.settings.usage?.afterTask !== false && !this.owner.stopped) void this.usage?.refresh("after-task"); }
     }, combineSignals(piSignal, invocation.signal)));
     return control.inspectOnly ? result : reportResult(result);
     } catch (error) {

@@ -29,18 +29,21 @@ export class PanelMenu {
     const inner = width - 2; const items = this.filtered(); this.selected = Math.min(this.selected, Math.max(0, items.length - 1));
     const summary = this.summary().slice(0, Math.max(0, Math.min(6, height - 8)));
     const body = this.body?.(Math.max(1, inner - 1)) ?? [];
-    const room = Math.max(1, height - summary.length - 5);
-    this.#bodyHeight = Math.min(body.length, Math.max(0, Math.floor(room * .55)));
+    const room = Math.max(1, height - summary.length - 4);
+    const contentStatus = body.length > 0 && room >= 3;
+    const actionRows = body.length ? Math.min(3, Math.max(1, items.length), Math.max(1, room - Number(contentStatus) - 1)) : room;
+    this.#bodyHeight = Math.min(body.length, Math.max(0, room - actionRows - Number(contentStatus)));
     this.#bodyLimit = Math.max(0, body.length - this.#bodyHeight);
     this.bodyOffset = Math.min(this.bodyOffset, this.#bodyLimit);
-    const visible = Math.max(1, room - this.#bodyHeight);
+    const visible = Math.max(1, room - this.#bodyHeight - Number(contentStatus));
     const offset = Math.max(0, this.selected - visible + 1);
     const line = (text: string) => this.theme.fg("border", "│") + truncateToWidth(" " + text, inner, "…", true) + this.theme.fg("border", "│");
     const header = truncateToWidth(" " + this.title + " ", inner);
     const output = [this.theme.fg("border", "╭") + truncateToWidth(header + "─".repeat(inner), inner) + this.theme.fg("border", "╮"), ...summary.map(text => line(normalizedText(text).replace(/\n/g, " "))), ...body.slice(this.bodyOffset, this.bodyOffset + this.#bodyHeight).map(text => line(text))];
+    if (contentStatus) output.push(line(this.theme.fg("dim", `Content ${this.bodyOffset + 1}-${this.bodyOffset + this.#bodyHeight}/${body.length} · PgUp/Dn`)));
     for (let index = offset; index < Math.min(items.length, offset + visible); index++) { const item = items[index]!; output.push(line(this.theme.fg(item.disabled ? "dim" : index === this.selected ? "accent" : "text", (index === this.selected ? "› " : "  ") + (item.current ? "✓ " : "") + item.label))); }
     if (!items.length) output.push(line("No matching actions"));
-    output.push(line(this.theme.fg("muted", items[this.selected]?.description ?? "")), line(this.theme.fg("dim", (this.query ? "Filter: " + this.query + " · " : "") + (items.length ? `${this.selected + 1}/${items.length} · ` : "") + (this.body ? "actions · PgUp/Dn content · " : "") + "↑↓ Move · Enter Select · Esc Back · Type to filter")), this.theme.fg("border", "╰" + "─".repeat(inner) + "╯"));
+    output.push(line(this.theme.fg("muted", items[this.selected]?.description ?? "")), line(this.theme.fg("dim", (this.query ? "Filter: " + this.query + " · " : "") + (items.length ? `${this.selected + 1}/${items.length} · ` : "") + (this.body ? "actions · " : "") + "↑↓ Move · Enter Select · Esc Back · Type to filter")), this.theme.fg("border", "╰" + "─".repeat(inner) + "╯"));
     return output.slice(0, height);
   }
   invalidate(): void {}

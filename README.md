@@ -2,15 +2,17 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md)
 
-Google Antigravity delegation for [Pi](https://pi.dev) through the official Agent Client Protocol (ACP). One `/agy` control panel brings together models, thinking levels, permissions, shared quotas, sessions and display preferences.
+Google Antigravity delegation for [Pi](https://pi.dev) through the official Agent Client Protocol (ACP), with flexible proxy overrides, live task display and a customizable status bar. One `/agy` control panel brings together models, thinking levels, permissions, shared quotas, sessions and display preferences.
 
 ## Features
 
 - **Unified control panel:** keyboard navigation, filtering, current-value selectors and immediately saved defaults.
-- **Verified model selection:** query server configuration, select a model and its supported thinking level, and check the confirmed values before sending the task.
-- **Five permission modes:** official default approval, OS sandbox, explicit permission skipping, independent agent review, and task-scoped preauthorization with manual or agent fallback.
-- **Visual quotas:** shared-pool quota bars, reset countdowns, cache freshness and bounded refresh backoff. Quota queries use official CLI commands.
-- **Customizable status:** theme-aware footer or above-editor status, selectable fields and width-limited single-line task details above or below the editor.
+- **Verified model selection:** query server configuration, select a model and its supported thinking level, and check the confirmed values before sending the task. Display names and thinking levels can be requested in natural language and are resolved against live server options.
+- **Five permission modes:** official default approval, OS sandbox, explicit permission skipping, independent subagent review, and task-scoped preauthorization with manual or model review.
+- **Proxy overrides:** configure a child-only proxy port or URL, with overrides for a Pi session or a single task.
+- **Visual quotas:** shared-pool quota bars, reset countdowns, cache freshness and bounded refresh backoff. Quota queries use official CLI commands, and the CLI's authentication status is checked before quota and ACP work.
+- **Call diagnostics:** recent AGY CLI calls record source, command, redacted proxy, process IDs, timing and outcome, also as `agy-acp/cli` session entries.
+- **Live tasks and customizable status bar:** follow queued and running tasks, confirmed models, approval waits and elapsed time. Choose status fields and place the display in the footer or above the editor. Above-editor rows sit immediately before the native editor, below ordinary widgets such as `pi-subagents`.
 - **Session control:** compatible session reuse on the current Pi branch, fresh sessions, cancellation, queued execution and child cleanup. Results include actual model/effort, state, duration and session metadata.
 
 ## Requirements
@@ -36,7 +38,7 @@ npm install agy-acp-pi
 
 Restart Pi or reload resources, then enter `/agy`. The manifest exposes the extension and the accompanying `agy-acp` skill. `pi-package` metadata makes the package eligible for discovery through [pi.dev/packages](https://pi.dev/packages); publication and indexing are separate steps.
 
-`pi-acp-delegate` is optional. If installed separately, its `/acp` and `acp_delegate` interfaces can coexist with this package's `/agy`, `agy_delegate` and `agy_usage`. It is not an installation prerequisite or runtime dependency. See [NOTICE.md](NOTICE.md) for upstream attribution.
+`pi-acp-delegate` is optional. If installed separately, its `/acp` and `acp_delegate` interfaces can coexist with this package's `/agy`, `agy_delegate` and `agy_usage`. See [NOTICE.md](NOTICE.md) for upstream attribution.
 
 ## Use
 
@@ -55,9 +57,9 @@ Restart Pi or reload resources, then enter `/agy`. The manifest exposes the exte
 
 `/agy model` opens the model and thinking-level selector. `/agy models` lists available models and the current model's supported thinking levels. `/agy model <name or ID> [level]` selects and saves a confirmed default; `/agy model reset` restores the server defaults.
 
-Ask your main assistant to use AGY, supplying the goal, allowed paths and expected deliverables. `agy_delegate` accepts `task`, `model`, `effort`, `newSession`, `proxyPort` or `proxy`, `permissionMode`, and `permissionFallback`. Model IDs and thinking levels come from live server options and are confirmed before the task starts. `agy_usage` accepts optional `refresh` and `model` arguments.
+Ask your main assistant to use AGY, supplying the goal, allowed read/write paths, prohibited actions and deliverable criteria. `agy_delegate` accepts `task`, `model`, `effort`, `newSession`, `proxyPort` or `proxy`, `permissionMode`, and `permissionFallback`. Model display names, IDs or unambiguous shorthand and thinking levels are resolved against live server options and confirmed before the task starts; model IDs are not required. `agy_usage` accepts optional `refresh` and `model` arguments.
 
-The first delegated task must be self-contained: include the goal, background, allowed paths and expected deliverables. AGY has its own context. Later tasks can reuse a compatible session, or set `newSession: true` for a fresh context.
+The first delegated task must be self-contained: include the goal, background, allowed read/write paths and deliverable criteria. AGY has its own context. Later tasks can reuse a compatible session, or set `newSession: true` for a fresh context.
 
 ## Configuration
 
@@ -67,9 +69,9 @@ The example matches defaults: no model/effort override, no proxy injection, `inh
 
 ### Proxy behavior
 
-No fixed port is injected. AGY inherits the current process environment, including any existing standard proxy variables, or connects directly when the environment has none. Clearing extension proxy settings restores this behavior; it does not remove proxy variables from the parent process.
+No fixed port is injected. AGY inherits the current process environment, including any existing standard proxy variables, or connects directly when the environment has none. Clearing extension proxy settings restores environment inheritance. Parent proxy variables retain their existing values.
 
-Use **Proxy Settings** to set a local port, a full URL, a temporary Pi session override, or to clear the proxy. A session override takes precedence over the persistent proxy; a task override takes precedence over both. Set only one of `proxyPort` and `proxy` at each level.
+Use **Proxy Settings** to set a persistent local port, a full URL, a temporary Pi session override, or to clear the proxy. Precedence is: task → Pi session → persistent settings → explicitly imported `PI_ACP_ENV` → parent environment. Set only one of `proxyPort` and `proxy` at each level.
 
 ```json
 { "proxyPort": 8080 }
@@ -106,16 +108,18 @@ Sandbox mode passes official `--sandbox`, and AGY checks support using the insta
 | `default` | Official AGY rules, with manual approval when requested. |
 | `sandbox` | Request the official OS sandbox; AGY validates availability. |
 | `skip` | Explicitly selected official `--dangerously-skip-permissions`. |
-| `agent` | Independent model inference reviews requests without tools; failures or uncertainty return to manual approval. |
+| `agent` | Independent model inference reviews requests without tools; unresolved reviews escalate through a managed `pi-subagents` agent and the current Pi model before manual approval. |
 | `preauth` / `preauthorize` | Task-scoped ACP client rules; uncovered requests use `manual` or `agent` fallback. |
 
-Select modes and reviewer provider/model in **Permission Settings**, or use `/agy permission <mode>`. Review inference uses Pi's model registry and can consume the selected provider's quota independently of AGY. Preauthorization is an in-memory client policy, not an OS sandbox. Paths are canonicalized; command and working-directory grants are exact. Explicit deny rules take priority. Audit summaries use namespaced entries in the Pi session; audit persistence can be disabled.
+Select modes and reviewer provider/model in **Permission Settings**, or use `/agy permission <mode>`. Review inference uses Pi's model registry and can consume the selected provider's quota independently of AGY. With a Subagent reviewer, every model stage runs in a fresh context with no tools: the configured Subagent provider/model, then a temporary `pi-subagents` agent (requires the optional `pi-subagents` extension; when it is absent this stage is skipped), then the current Pi model. A stage that fails, times out, returns incomplete operation details or asks for a human advances to the next stage; a valid rejection and task cancellation stop immediately, and incomplete operations are never approved automatically. Preauthorization is an in-memory client policy, not an OS sandbox. Paths are canonicalized; command and working-directory grants are exact. Explicit deny rules take priority. Audit summaries use namespaced entries in the Pi session and record each review attempt; audit persistence can be disabled.
 
 When no UI is available, a request needing manual approval is cancelled. Model, network and sandbox errors retain the selected permission mode.
 
 ### Quotas and display
 
-**Usage & Quotas** and `agy_usage` share one cache. The extension preserves shared groups and reports missing model membership or reset times as unknown. Unsupported JSON schemas or command failures produce a version/command diagnostic; previous values remain visible as stale, and missing values are reported as unknown. The `usage` settings control automatic, startup and after-task refresh, the interval and the query timeout.
+**Usage & Quotas** and `agy_usage` share one cache. The extension preserves shared groups and reports missing model membership or reset times as unknown. Unsupported JSON schemas or command failures produce a version/command diagnostic; previous values remain visible as stale. Empty pools show `Quota data unavailable`, missing bucket amounts show `unavailable`, and a reported zero remains `0.0%`. The status bar also displays missing data and query failures while keeping cached values visible. The quota document uses the available panel height first; `Content start-end/total` shows the visible range. Page Up/Down scrolls the document, and arrows select actions. The `usage` settings control automatic, startup and after-task refresh, the interval and the query timeout.
+
+Before quota and ACP work, the extension checks the official CLI's documented `login --status` capability with the child command, environment and proxy. Explicitly missing or revoked credentials pause automatic quota refresh and are reported with the recovery path; token-verification network failures retain their network diagnostics and use normal backoff. Sign in from a terminal with `agy login`, then choose **Refresh Now**. Older or custom launchers without a verified status-only check remain usable for explicit queries while automatic work is paused. **Diagnostics → Recent CLI Calls & Sources** lists recent calls.
 
 **Display & Preferences** controls status fields and placement, quota countdowns, task-row placement/limits, keeping recent tasks, compact approval counts and output expansion. The normal Pi footer remains in use. Full permission and session details are available in the panel and tool result.
 
@@ -129,4 +133,4 @@ See [CHANGELOG.md](CHANGELOG.md) for release history. Report bugs and feature re
 
 MIT. Copyright (c) 2026 ke4989. Adapted upstream code and its original copyright notice are retained in [LICENSE](LICENSE) and [NOTICE.md](NOTICE.md). Dependencies retain their respective licenses.
 
-This independent extension only invokes the user's locally installed official, unmodified `agy acp` and official CLI usage/version commands. It does not extract credentials, expose a generic API, or convert a subscription into general API access. Authentication stays with the official CLI. Users are responsible for complying with Google's applicable terms, account entitlements and usage limits. This project is not affiliated with or endorsed by Google. Service access and compatibility depend on the official CLI and Google's service.
+This independent extension invokes the user's locally installed official, unmodified `agy acp` and official CLI authentication, version and usage commands. Authentication and credentials are managed by the official CLI. Users are responsible for complying with Google's applicable terms, account entitlements and usage limits. Service access and compatibility depend on the official CLI and Google's service.

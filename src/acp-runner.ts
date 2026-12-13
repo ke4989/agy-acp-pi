@@ -4,6 +4,7 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import * as acp from "@agentclientprotocol/sdk";
 import type { AgentConfig } from "./config.ts";
 import { AcpProcess } from "./acp-process.ts";
+import { PACKAGE_VERSION } from "./version.ts";
 import { configureSession, snapshot, type Configuration, type ConfigOption } from "./session-config.ts";
 import { assertTaskOutcome } from "./task-outcome.ts";
 import { AcpAdapterError, AcpCancelledError, asAdapterError, errorMessage } from "./errors.ts";
@@ -15,7 +16,7 @@ import {
 
 const CANCEL_GRACE_MS = 300;
 const CLOSE_GRACE_MS = 300;
-const CLIENT_INFO: acp.Implementation = { name: "agy-acp", version: "0.1.0" };
+const CLIENT_INFO: acp.Implementation = { name: "agy-acp", version: PACKAGE_VERSION };
 
 export interface AcpRunResult {
   readonly text: string;
