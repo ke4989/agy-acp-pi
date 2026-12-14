@@ -1,5 +1,5 @@
 import { statSync, accessSync, constants } from "node:fs";
-import { win32, posix } from "node:path";
+import { win32, posix, basename } from "node:path";
 
 export const ENV_COMMAND = "PI_ACP_COMMAND";
 export const ENV_ARGS = "PI_ACP_ARGS";
@@ -55,6 +55,7 @@ export function resolveAgentConfig(env: NodeJS.ProcessEnv = process.env, setting
   if (args) throw new Error(ENV_ARGS + " requires an explicit AGY command");
   return { label: label || "AGY", command: findAgentCommand(env), args: ["acp"], env: childEnv ?? {}, source: "agy-default" };
 }
+export function isOfficialAgy(config: AgentConfig): boolean { return config.source === "agy-default" || /^agy(?:\.exe|\.cmd|\.bat)?$/i.test(basename(config.command)); }
 export function formatConfigStatus(config: AgentConfig): string {
   return "AGY agent (" + config.source + "): " + [config.command, ...config.args].join(" ");
 }

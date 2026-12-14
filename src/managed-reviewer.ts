@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ReviewerSettings } from "./permission-types.ts";
-import { parseReviewerOutput, type JsonInference } from "./reviewer.ts";
-import { redact } from "./redact.ts";
+import { parseReviewerOutput, reviewerTimeout, type JsonInference } from "./reviewer.ts";
+import { reviewData } from "./redact.ts";
 
 // Public pi-subagents 0.84 extension-to-extension event contracts.
 const REGISTER = "pi-subagents:runtime-agent-register:v1";
@@ -19,11 +19,17 @@ interface Reply {
 }
 
 export function createManagedInference(pi: ExtensionAPI, ctx: ExtensionContext, settings: ReviewerSettings): JsonInference {
-  return async (system, input, signal) => {
+  const infer: JsonInference = async (system, input, signal) => {
+    const startedAt = Date.now();
+    const timeoutMs = reviewerTimeout(settings);
+    const diagnostics = { timeoutMs, model: `${settings.provider}/${settings.model}`, thinking: settings.thinkingLevel ?? "low", calls: 0, durationMs: 0 };
+    infer.lastRun = diagnostics;
     signal.throwIfAborted();
     if (!(settings.provider && settings.model)) throw new Error("pi-subagents reviewer requires a configured provider/model; select them in Approval Agent or use Main review");
     const model = ctx.modelRegistry.find(settings.provider, settings.model);
     if (!model) throw new Error("pi-subagents reviewer model is not available");
+    diagnostics.model = `${model.provider}/${model.id}`;
+    const task = reviewData(input);
     const id = randomUUID();
     const identity = { requestId: id, ownerRunId: `agy-permission-${id}`, nodeId: "review" };
     const registration: Registration = {
@@ -52,12 +58,13 @@ export function createManagedInference(pi: ExtensionAPI, ctx: ExtensionContext, 
         });
         onAbort = () => reject(signal.reason ?? new Error("pi-subagents reviewer cancelled"));
         signal.addEventListener("abort", onAbort, { once: true });
-        timer = setTimeout(() => reject(new Error("pi-subagents reviewer timed out")), settings.timeoutMs ?? 20000);
+        timer = setTimeout(() => reject(new Error("pi-subagents reviewer timed out")), timeoutMs);
         if (signal.aborted) { onAbort(); return; }
+        diagnostics.calls++;
         pi.events.emit(REQUEST, {
-          ...identity, agent: registration.name, task: JSON.stringify(redact(input)), cwd: ctx.cwd,
+          ...identity, agent: registration.name, task, cwd: ctx.cwd,
           model: `${model.provider}/${model.id}`, thinking: settings.thinkingLevel ?? "low",
-          context: "fresh", timeoutMs: settings.timeoutMs ?? 20000,
+          context: "fresh", timeoutMs,
           toolBudget: { hard: 0, block: "*" }, skill: false, artifacts: false, result: { kind: "text" },
         });
       });
@@ -71,7 +78,8 @@ export function createManagedInference(pi: ExtensionAPI, ctx: ExtensionContext, 
       if (onAbort) signal.removeEventListener("abort", onAbort);
       unsubscribe?.();
       if (!terminal) pi.events.emit(CANCEL, identity);
-      owner.dispose();
+      owner.dispose(); diagnostics.durationMs = Date.now() - startedAt;
     }
   };
+  return infer;
 }

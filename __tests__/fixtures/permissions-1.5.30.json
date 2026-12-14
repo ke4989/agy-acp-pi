@@ -1,0 +1,111 @@
+[
+  {
+    "sessionId": "f3b76ca9-38fc-44df-aa46-2f9f1ab09abb",
+    "toolCall": {
+      "toolCallId": "call_17554039834705649485",
+      "title": "Get-ChildItem -Name",
+      "name": "run_command",
+      "kind": "execute",
+      "status": "pending",
+      "rawInput": {
+        "CommandLine": "Get-ChildItem -Name",
+        "WaitMsBeforeAsync": 5000,
+        "toolSummary": "List files in workspace"
+      },
+      "sessionUpdate": "tool_call_update"
+    },
+    "options": [
+      {
+        "optionId": "allow",
+        "name": "Allow",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "deny",
+        "name": "Deny",
+        "kind": "reject_once"
+      }
+    ]
+  },
+  {
+    "sessionId": "ef761fc3-65a2-41e3-92f1-482a0ca1fe2e",
+    "toolCall": {
+      "toolCallId": "call_10019546815677110561",
+      "title": "File probe-output.txt",
+      "name": "write_file",
+      "kind": "edit",
+      "status": "pending",
+      "locations": [
+        {
+          "path": "__WORKSPACE__\\probe-output.txt"
+        }
+      ],
+      "rawInput": {
+        "Content": "permission fixture",
+        "Overwrite": true,
+        "Path": "__WORKSPACE__\\probe-output.txt"
+      },
+      "sessionUpdate": "tool_call_update",
+      "content": [
+        {
+          "path": "__WORKSPACE__\\probe-output.txt",
+          "newText": "permission fixture",
+          "type": "diff"
+        }
+      ]
+    },
+    "options": [
+      {
+        "optionId": "allow",
+        "name": "Allow",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "deny",
+        "name": "Deny",
+        "kind": "reject_once"
+      }
+    ]
+  },
+  {
+    "sessionId": "7e86b796-ed13-4555-a43a-34a4c36d773f",
+    "toolCall": {
+      "toolCallId": "call_2721107057694823438",
+      "title": "File seed.txt",
+      "name": "edit_file",
+      "kind": "edit",
+      "status": "pending",
+      "locations": [
+        {
+          "path": "__WORKSPACE__\\seed.txt"
+        }
+      ],
+      "rawInput": {
+        "Path": "__WORKSPACE__\\seed.txt",
+        "Replacement": "Permission test fixture",
+        "Target": "Approval test fixture"
+      },
+      "sessionUpdate": "tool_call_update",
+      "content": [
+        {
+          "path": "__WORKSPACE__\\seed.txt",
+          "oldText": "Approval test fixture",
+          "newText": "Permission test fixture",
+          "type": "diff"
+        }
+      ]
+    },
+    "options": [
+      {
+        "optionId": "allow",
+        "name": "Allow",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "deny",
+        "name": "Deny",
+        "kind": "reject_once"
+      }
+    ]
+  }
+]

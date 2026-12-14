@@ -1,14 +1,16 @@
-import { basename } from "node:path";
-import type { AgentConfig } from "./config.ts";
+import { isOfficialAgy, type AgentConfig } from "./config.ts";
 import { runCli } from "./cli.ts";
 import { executionKey } from "./settings.ts";
 import { redactText } from "./redact.ts";
+import { AcpAdapterError, AcpCancelledError, failureKind, type FailureKind } from "./errors.ts";
 
 export interface CallDiagnostic {
   id: number; source: string; command: string; args: string; proxy?: string; parentPid: number; pid?: number;
-  startedAt: string; durationMs?: number; state: "running" | "completed" | "failed" | "cancelled"; error?: string;
+  startedAt: string; durationMs?: number; state: "running" | "completed" | "failed" | "cancelled"; error?: string; failureKind?: FailureKind;
 }
-export class AuthenticationRequiredError extends Error {}
+export class AuthenticationRequiredError extends AcpAdapterError {
+  constructor(message = "AGY authentication required") { super(message, undefined, { kind: "authentication" }); }
+}
 export class AuthenticationCheckUnavailableError extends Error {}
 const unsupportedAuthCheck = /unknown (?:command|subcommand|flag|option|argument)|unrecognized|no such (?:command|flag|option|argument)|invalid choice|flag provided but not defined|not recognized/i;
 function unavailable(background: boolean): false {
@@ -35,13 +37,13 @@ export class AgentAccess {
     const start = Date.now(); this.calls.push(call); if (this.calls.length > 40) this.calls.shift();
     return {
       spawned: pid => { call.pid = pid; this.changed({ ...call }); },
-      finish: error => { call.durationMs = Date.now() - start; call.state = error ? error instanceof Error && /abort|cancel/i.test(error.name + " " + error.message) ? "cancelled" : "failed" : "completed"; if (error) call.error = redactText(error instanceof Error ? error.message : String(error)).slice(-2000); this.changed({ ...call }); },
+      finish: error => { call.durationMs = Date.now() - start; call.failureKind = error ? failureKind(error) : undefined; call.state = error ? call.failureKind === "cancelled" ? "cancelled" : "failed" : "completed"; if (error) call.error = redactText(error instanceof Error ? error.message : String(error)).slice(-2000); this.changed({ ...call }); },
     };
   }
   async run(config: AgentConfig, args: string[], source: string, signal?: AbortSignal, timeoutMs = 20000) {
     const call = this.begin(config, args, source);
     try { const result = await this.cli(config, args, signal, timeoutMs, pid => call.spawned(pid)); call.finish(); return result; }
-    catch (error) { this.failed(config, error); call.finish(error); throw error; }
+    catch (error) { const cause = signal?.aborted ? signal.reason instanceof AcpAdapterError || signal.reason instanceof AcpCancelledError ? signal.reason : new AcpCancelledError("AGY CLI cancelled by caller") : error; this.failed(config, cause); call.finish(cause); throw cause; }
   }
   failed(config: AgentConfig, error: unknown): void {
     if (!authenticationFailure(error)) return;
@@ -57,7 +59,7 @@ export class AgentAccess {
     // Custom launchers remain usable explicitly; their authentication commands are unknown.
     let supported = this.#supported.get(key);
     if (supported === undefined) {
-      if (config.source !== "agy-default" && !/^agy(?:\.exe|\.cmd|\.bat)?$/i.test(basename(config.command))) supported = false;
+      if (!isOfficialAgy(config)) supported = false;
       else {
         try { const help = await this.run(config, ["login", "--help"], source + "/auth-capability", signal, timeoutMs); supported = /--status\b/.test(help.stdout + "\n" + help.stderr); }
         catch (error) { if (!unsupportedAuthCheck.test(String(error))) throw error; supported = false; }

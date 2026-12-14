@@ -1,8 +1,9 @@
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { State } from "./executor.ts";
+import type { FailureKind } from "./errors.ts";
 import type { Configuration } from "./session-config.ts";
-import type { UiPreferences } from "./settings.ts";
+import { taskTimeoutLabel, type UiPreferences } from "./settings.ts";
 import type { ApprovalCounts } from "./permission-types.ts";
 import { normalizedText } from "./tool-renderer.ts";
 
@@ -17,6 +18,14 @@ export interface TaskDetail {
   startedAt?: number;
   finishedAt?: number;
   durationMs?: number;
+  timeoutMs?: number;
+  executionMs?: number;
+  humanWaitMs?: number;
+  deadlineAt?: number;
+  lastProgressAt?: number;
+  noProgressMs?: number;
+  error?: string;
+  failureKind?: FailureKind;
   counts?: ApprovalCounts;
 }
 export const finishedTask = (task: TaskDetail): boolean => ["Completed", "Failed", "Cancelled"].includes(task.state);
@@ -34,9 +43,10 @@ export function taskLines(tasks: TaskDetail[], ui: UiPreferences, width: number,
     const separator = width < 40 ? " " : " │ ";
     const model = task.configuration ? `${task.configuration.appliedModel}/${task.configuration.appliedEffort}` : `requested ${task.requestedModel ?? "AGY default"}${task.requestedEffort ? "/" + task.requestedEffort : ""}`;
     const modelText = truncateToWidth(safe(model), Math.max(3, Math.min(36, Math.floor(width * (width < 40 ? .25 : .3)))), "…");
-    const elapsed = Math.floor((task.durationMs ?? Date.now() - (task.startedAt ?? task.queuedAt)) / 1000);
+    const elapsed = Math.floor((task.executionMs ?? task.durationMs ?? Date.now() - (task.startedAt ?? task.queuedAt)) / 1000);
     const waiting = task.state === "Waiting for permission" || task.state === "Reviewing permission";
-    let tail = waiting ? "approval" : `${elapsed}s`;
+    let tail = (waiting ? "approval " : "") + `${elapsed}s` + (task.timeoutMs === undefined ? "" : "/" + taskTimeoutLabel(task.timeoutMs));
+    if (task.failureKind && width >= 110) tail += " " + task.failureKind;
     if (task.counts && ui.approvalCounts === true && width >= 110 && !finishedTask(task)) tail += ` A${task.counts.autoApproved + task.counts.agentApproved}/R${task.counts.rejected}/M${task.counts.manual}`;
     const fixed = visibleWidth(state) + visibleWidth(modelText) + visibleWidth(tail) + visibleWidth(separator) * 3;
     const summary = truncateToWidth(safe(task.task), Math.max(0, width - fixed), "…");

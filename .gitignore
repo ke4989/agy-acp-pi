@@ -9,5 +9,11 @@ logs/
 .pi/
 .env
 .env.*
+/agy-acp.json
+/auth.json
+/models-store.json
+coverage/
+*.tmp
+*.tsbuildinfo
 .DS_Store
 Thumbs.db

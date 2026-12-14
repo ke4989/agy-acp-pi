@@ -1,4 +1,4 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
 import spawn from "cross-spawn";
 import type { AgentConfig } from "./config.ts";
 
@@ -16,10 +16,6 @@ export interface AcpProcessOptions {
   readonly config: AgentConfig;
   readonly cwd: string;
   readonly onSpawn?: (child: ChildProcessWithoutNullStreams) => void;
-}
-
-function delay(ms: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, ms));
 }
 
 export class AcpProcess {
@@ -86,6 +82,19 @@ export class AcpProcess {
     const eofExit = await this.#wait(EOF_GRACE_MS);
     if (eofExit) return eofExit;
 
+    if (process.platform === "win32" && this.child.pid) {
+      await new Promise<void>(resolve => {
+        execFile("taskkill.exe", ["/PID", String(this.child.pid), "/T", "/F"], { windowsHide: true, timeout: 5000 }, error => {
+          if (error && !this.exited) {
+            this.#stderr = (this.#stderr + "\nACP process-tree cleanup failed: " + error.message).slice(-MAX_STDERR_CHARS);
+            this.child.kill("SIGKILL");
+          }
+          resolve();
+        });
+      });
+      return (await this.#wait(KILL_GRACE_MS)) ?? this.exit;
+    }
+
     this.child.kill("SIGTERM");
     const termExit = await this.#wait(TERM_GRACE_MS);
     if (termExit) return termExit;
@@ -95,9 +104,8 @@ export class AcpProcess {
   }
 
   async #wait(ms: number): Promise<ProcessExit | undefined> {
-    return Promise.race([
-      this.exit,
-      delay(ms).then(() => undefined),
-    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try { return await Promise.race([this.exit, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), ms); })]); }
+    finally { clearTimeout(timer); }
   }
 }

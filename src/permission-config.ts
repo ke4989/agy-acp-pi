@@ -1,5 +1,5 @@
 import type { AgentConfig } from "./config.ts";
-import { permissionMode, type PermissionMode, type PermissionSettings } from "./permission-types.ts";
+import { MAX_REVIEWER_TIMEOUT_MS, permissionMode, type PermissionMode, type PermissionSettings } from "./permission-types.ts";
 import { validateRules } from "./preauthorize.ts";
 
 export function validatePermissionSettings(value: unknown): PermissionSettings {
@@ -12,11 +12,13 @@ export function validatePermissionSettings(value: unknown): PermissionSettings {
     if (!data.reviewer || typeof data.reviewer !== "object" || Array.isArray(data.reviewer)) throw new Error("reviewer must be an object");
     const reviewer = data.reviewer as Record<string, unknown>;
     if (!["main", "subagent"].includes(String(reviewer.type))) throw new Error("Reviewer type must be main or subagent");
-    if (Object.keys(reviewer).some(key => !["type", "provider", "model", "thinkingLevel", "timeoutMs"].includes(key))) throw new Error("Unknown reviewer config field");
+    if (Object.keys(reviewer).some(key => !["type", "provider", "model", "thinkingLevel", "timeoutMs", "maxTokens", "retries"].includes(key))) throw new Error("Unknown reviewer config field");
     for (const key of ["provider", "model"]) if (reviewer[key] !== undefined && (typeof reviewer[key] !== "string" || !reviewer[key].trim())) throw new Error(`Reviewer ${key} must be a string`);
     if (Boolean(reviewer.provider) !== Boolean(reviewer.model)) throw new Error("Reviewer provider/model must be specified together");
     if (reviewer.thinkingLevel !== undefined && !["off", "minimal", "low", "medium", "high", "xhigh"].includes(String(reviewer.thinkingLevel))) throw new Error("Invalid reviewer thinkingLevel");
-    if (reviewer.timeoutMs !== undefined && (typeof reviewer.timeoutMs !== "number" || reviewer.timeoutMs < 1000 || !Number.isInteger(reviewer.timeoutMs))) throw new Error("Reviewer timeoutMs must be an integer >=1000");
+    if (reviewer.timeoutMs !== undefined && (typeof reviewer.timeoutMs !== "number" || reviewer.timeoutMs < 1000 || reviewer.timeoutMs > MAX_REVIEWER_TIMEOUT_MS || !Number.isInteger(reviewer.timeoutMs))) throw new Error(`Reviewer timeoutMs must be an integer from 1000 to ${MAX_REVIEWER_TIMEOUT_MS}`);
+    if (reviewer.maxTokens !== undefined && (typeof reviewer.maxTokens !== "number" || !Number.isInteger(reviewer.maxTokens) || reviewer.maxTokens < 256 || reviewer.maxTokens > 32768)) throw new Error("Reviewer maxTokens must be an integer from 256 to 32768");
+    if (reviewer.retries !== undefined && reviewer.retries !== 0 && reviewer.retries !== 1) throw new Error("Reviewer retries must be 0 or 1");
   }
   if (data.preauthorize !== undefined) {
     if (!data.preauthorize || typeof data.preauthorize !== "object" || Array.isArray(data.preauthorize)) throw new Error("preauthorize must be an object");

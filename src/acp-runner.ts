@@ -7,13 +7,14 @@ import { AcpProcess } from "./acp-process.ts";
 import { PACKAGE_VERSION } from "./version.ts";
 import { configureSession, snapshot, type Configuration, type ConfigOption } from "./session-config.ts";
 import { assertTaskOutcome } from "./task-outcome.ts";
-import { AcpAdapterError, AcpCancelledError, asAdapterError, errorMessage } from "./errors.ts";
+import { AcpAdapterError, AcpCancelledError, asAdapterError, errorMessage, failureKind, type FailureKind } from "./errors.ts";
 import {
   UpdateCollector,
   type AcpDelegateDetails,
   type PartialToolResult,
 } from "./update-collector.ts";
 
+export const ACP_REQUEST_TIMEOUT_MS = 30_000;
 const CANCEL_GRACE_MS = 300;
 const CLOSE_GRACE_MS = 300;
 const CLIENT_INFO: acp.Implementation = { name: "agy-acp", version: PACKAGE_VERSION };
@@ -46,28 +47,26 @@ export interface AcpRunOptions {
   readonly inspectOnly?: boolean;
   readonly onState?: (state: "Connecting" | "Configuring" | "Running") => void;
   readonly onConfigured?: (configuration: Configuration) => void;
+  readonly onActivity?: () => void;
 }
 
-function delay(ms: number): Promise<void> {
-  return new Promise(resolveDelay => setTimeout(resolveDelay, ms));
-}
-
-function abortPromise(signal: AbortSignal | undefined): Promise<never> {
-  if (!signal) return new Promise(() => {});
-  if (signal.aborted) return Promise.reject(new AcpCancelledError());
-  return new Promise((_, reject) => {
-    signal.addEventListener("abort", () => reject(new AcpCancelledError()), { once: true });
+async function requestBeforeAbort<T>(request: Promise<T>, signal?: AbortSignal, disconnected?: Promise<never>, requestName?: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const stopped = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new AcpCancelledError());
+    if (signal?.aborted) onAbort();
+    else signal?.addEventListener("abort", onAbort, { once: true });
+    if (requestName) timer = setTimeout(() => reject(new AcpAdapterError(`ACP ${requestName} request timed out after ${ACP_REQUEST_TIMEOUT_MS}ms (connection/configuration deadline; not a confirmed network timeout)`, undefined, { kind: "acp_timeout" })), ACP_REQUEST_TIMEOUT_MS);
   });
-}
-
-async function requestBeforeAbort<T>(request: Promise<T>, signal?: AbortSignal): Promise<T> {
-  request.catch(() => {});
-  return Promise.race([request, abortPromise(signal)]);
+  try { return await Promise.race([request, stopped, ...(disconnected ? [disconnected] : [])]); }
+  finally { if (onAbort) signal?.removeEventListener("abort", onAbort); clearTimeout(timer); }
 }
 
 async function boundedRequest<T>(request: Promise<T>, timeoutMs: number): Promise<T | undefined> {
-  request.catch(() => {});
-  return Promise.race([request, delay(timeoutMs).then(() => undefined)]);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try { return await Promise.race([request, new Promise<undefined>(resolve => { timer = setTimeout(() => resolve(undefined), timeoutMs); })]); }
+  finally { clearTimeout(timer); }
 }
 
 interface AcpCleanupResources {
@@ -117,6 +116,12 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
   const toolCalls = new Map<string, acp.ToolCallUpdate>();
   const replaying = { value: true };
   const startedAt = Date.now();
+  let phase: FailureKind = "acp_connection";
+  let transportClosed = false;
+  let notificationError: AcpAdapterError | undefined;
+  let rejectNotification!: (error: AcpAdapterError) => void;
+  const notificationFailed = new Promise<never>((_, reject) => { rejectNotification = reject; });
+  notificationFailed.catch(() => {});
 
   try {
     options.onState?.("Connecting");
@@ -133,10 +138,14 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
 
     connection = acp.client({ name: "agy-acp" })
       .onNotification(acp.methods.client.session.update, context => {
+        options.onActivity?.();
         const update = context.params.update;
         if (update.sessionUpdate === "config_option_update") {
           configOptions = update.configOptions;
-          if (configuration) { configuration = snapshot(configOptions, options); options.onConfigured?.(configuration); }
+          if (configuration) {
+            try { configuration = snapshot(configOptions, options); options.onConfigured?.(configuration); }
+            catch (error) { notificationError = asAdapterError(error, "", "acp_configuration"); rejectNotification(notificationError); }
+          }
         }
         if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update") {
           const previous = toolCalls.get(update.toolCallId) ?? { toolCallId: update.toolCallId };
@@ -145,9 +154,10 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
         if (!replaying.value) collector.accept(update);
       })
       .onRequest(acp.methods.client.session.requestPermission, context => {
-        if (options.signal?.aborted || options.isCurrent?.() === false) {
+        if (notificationError || options.signal?.aborted || options.isCurrent?.() === false) {
           return { outcome: { outcome: "cancelled" } };
         }
+        options.onActivity?.();
         const requested = context.params.toolCall;
         const previous = toolCalls.get(requested.toolCallId);
         const toolCall = { ...previous, ...Object.fromEntries(Object.entries(requested).filter(([, value]) => value != null)), toolCallId: requested.toolCallId };
@@ -155,12 +165,19 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
       })
       .connect(stream);
 
+    const activeConnection = connection, activeProcess = process;
+    const disconnected: Promise<never> = Promise.race([
+      notificationFailed,
+      activeConnection.closed.then(() => { transportClosed = true; throw new AcpAdapterError("ACP transport closed before the pending request completed", undefined, { kind: "acp_connection" }); }),
+      activeProcess.exit.then(async exit => { await boundedRequest(activeConnection.closed, CLOSE_GRACE_MS); throw new AcpAdapterError(`ACP process exited before the pending request completed (code ${exit.code}, signal ${exit.signal})`, undefined, { kind: "acp_connection" }); }),
+    ]);
+    disconnected.catch(() => {});
     const agent = connection.agent;
     const initialized = await requestBeforeAbort(agent.request(acp.methods.agent.initialize, {
       protocolVersion: acp.PROTOCOL_VERSION,
       clientCapabilities: {},
       clientInfo: CLIENT_INFO,
-    }), options.signal);
+    }), options.signal, disconnected, "initialize");
     if (initialized.protocolVersion !== acp.PROTOCOL_VERSION) {
       throw new AcpAdapterError(
         "ACP protocol version mismatch: expected " + acp.PROTOCOL_VERSION +
@@ -182,14 +199,14 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
           sessionId: options.sessionId,
           cwd,
           mcpServers: [],
-        }), options.signal);
+        }), options.signal, disconnected, "session/resume");
         configOptions = resumed.configOptions ?? configOptions;
       } catch (error) {
         if (error instanceof AcpCancelledError || options.signal?.aborted) throw error;
         throw new AcpAdapterError(
           `Failed to resume stored ACP session "${options.sessionId}": ${errorMessage(error)}`,
           undefined,
-          { cause: error instanceof Error ? error : undefined },
+          { cause: error instanceof Error ? error : undefined, kind: failureKind(error, "acp_connection") },
         );
       }
       sessionId = options.sessionId;
@@ -197,7 +214,7 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
       const session = await requestBeforeAbort(agent.request(acp.methods.agent.session.new, {
         cwd,
         mcpServers: [],
-      }), options.signal);
+      }), options.signal, disconnected, "session/new");
       sessionId = session.sessionId;
       configOptions = session.configOptions ?? configOptions;
       if (supportsClose) {
@@ -211,18 +228,21 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
       });
     }
 
+    phase = "acp_configuration";
     options.onState?.("Configuring");
     configuration = await configureSession(configOptions, options, async (configId, value) => {
-      const response = await requestBeforeAbort(agent.request(acp.methods.agent.session.setConfigOption, { sessionId: sessionId!, configId, value }), options.signal);
+      const response = await requestBeforeAbort(agent.request(acp.methods.agent.session.setConfigOption, { sessionId: sessionId!, configId, value }), options.signal, disconnected, "session/set_config_option");
       return response.configOptions;
     });
     configOptions = configuration.options;
     expectedConfiguration = configuration;
     options.onConfigured?.(configuration);
     options.onSessionEstablished?.({ sessionId, resumable: supportsResume });
+    toolCalls.clear(); // Session replay is context, not tool execution in this invocation.
     replaying.value = false;
     if (options.inspectOnly) return { text: "AGY session configuration confirmed.", details: { agent: initialized.agentInfo?.name ?? options.config.label, cwd, updates: [], configuration, durationMs: Date.now() - startedAt } };
     options.signal?.throwIfAborted();
+    phase = "agent_error";
     options.onState?.("Running");
 
     const sendCancel = async () => {
@@ -248,26 +268,22 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
 
     let promptResult: Awaited<typeof prompt> | undefined;
     try {
-      if (!options.signal) {
-        promptResult = await prompt;
-      } else {
-        const outcome = await Promise.race([
-          prompt.then(value => ({ kind: "result" as const, value })),
-          abortPromise(options.signal).catch(() => ({ kind: "cancel" as const })),
-        ]);
-        if (outcome.kind === "result") {
-          promptResult = outcome.value;
-        } else {
-          cancelled = true;
-          await sendCancel();
-          await boundedRequest(prompt, CANCEL_GRACE_MS);
-        }
+      promptResult = await requestBeforeAbort(prompt, options.signal, disconnected);
+    } catch (error) {
+      if (notificationError && error === notificationError) {
+        await boundedRequest(sendCancel(), CANCEL_GRACE_MS).catch(() => undefined);
+        throw error;
       }
+      if (!(error instanceof AcpCancelledError) && !options.signal?.aborted) throw error;
+      cancelled = true;
+      await boundedRequest(sendCancel(), CANCEL_GRACE_MS).catch(() => undefined);
+      await boundedRequest(prompt, CANCEL_GRACE_MS).catch(() => undefined);
     } finally {
       options.signal?.removeEventListener("abort", onAbort);
     }
 
     if (cancelled || options.signal?.aborted) throw new AcpCancelledError();
+    if (notificationError) throw notificationError;
     if (!promptResult) throw new AcpAdapterError("ACP prompt ended without a response");
 
     const final = collector.finish(promptResult.stopReason);
@@ -278,12 +294,12 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
       if (requested && (latest.modelId !== expectedConfiguration?.modelId || latest.effortId !== expectedConfiguration?.effortId)) throw new AcpAdapterError("AGY changed the confirmed model or effort during execution; requested configuration was not maintained");
       configuration = latest;
     }
-    return { text: final.text, details: { ...final.details, agent: initialized.agentInfo?.name ?? options.config.label, configuration, durationMs: Date.now() - startedAt } };
+    return { text: final.text, details: { ...final.details, toolFailures: [...toolCalls.values()].filter(tool => tool.status === "failed").map(tool => ({ id: tool.toolCallId, title: tool.title ?? tool.toolCallId, kind: "tool_error" as const })), agent: initialized.agentInfo?.name ?? options.config.label, configuration, durationMs: Date.now() - startedAt } };
   } catch (error) {
     if (error instanceof AcpCancelledError || options.signal?.aborted || cancelled) {
       throw new AcpCancelledError();
     }
-    throw asAdapterError(error, process?.stderr ?? "");
+    throw asAdapterError(error, process?.stderr ?? "", transportClosed && !(error instanceof acp.RequestError) ? "acp_connection" : phase);
   } finally {
     collector.dispose();
     const connectionToClose = connection;

@@ -57,7 +57,9 @@ npm install agy-acp-pi
 
 `/agy model` 打开模型与思考等级选择页；`/agy models` 列出可用模型及当前模型支持的思考等级。`/agy model <名称或 ID> [等级]` 选择并保存经服务器确认的默认值，`/agy model reset` 恢复服务器默认值。
 
-让主助手使用 AGY 时，提供目标、允许读写的路径、禁止事项和交付标准。`agy_delegate` 支持 `task`、`model`、`effort`、`newSession`、`proxyPort` 或 `proxy`、`permissionMode`、`permissionFallback`。模型显示名称、ID 或明确简写以及思考等级都会按实时服务器选项解析，并在任务开始前确认，无需提供模型 ID。`agy_usage` 支持可选的 `refresh`、`model` 参数。
+让主助手使用 AGY 时，提供目标、允许读写的路径、禁止事项和交付标准。`agy_delegate` 支持 `task`、`model`、`effort`、`newSession`、`proxyPort` 或 `proxy`、`timeoutMs`、`permissionMode`、`permissionFallback`。模型显示名称、ID 或明确简写以及思考等级都会按实时服务器选项解析，并在任务开始前确认，无需提供模型 ID。`agy_usage` 支持可选的 `refresh`、`model` 参数。
+
+任务默认不限总时长。可通过单次 `timeoutMs`（`0` 表示不限时），或 **Task Settings** / `/agy timeout [0|分钟|default]` 设置后续任务的时限。显式预算不计排队和人工审批等待；CLI、ACP 设置请求和审批模型保留独立时限。结果区分到期、取消、传输及 Agent 失败，并列出尚未恢复的工具失败。
 
 首次委托必须自包含，包括目标、背景、允许读写的路径和交付标准。AGY 使用独立上下文。后续任务可复用兼容会话；需要新上下文时使用 `newSession: true`。
 
@@ -65,7 +67,7 @@ npm install agy-acp-pi
 
 配置文件是 Pi agent 目录中的 `agy-acp.json`，通常位于 `~/.pi/agent`，也可通过 `PI_CODING_AGENT_DIR` 更改。参考 [config.example.json](config.example.json)。控制面板立即保存合法持久配置，任务覆盖只对该任务生效。
 
-示例与默认行为一致：不覆盖模型和思考等级、不注入代理、`inheritPiAcpEnv: false`、默认权限、手动预授权后备、低思考等级审批、任务超时 10 分钟、额度每 5 分钟刷新、状态放在页脚、编辑器下方最多 3 条任务、折叠长输出、`approvalCounts: false`。未设置的 `model`、`effort`、`command`、`proxy`、`proxyPort` 不出现在示例中。`permission.deny` 可包含显式拒绝规则。
+示例与默认行为一致：不覆盖模型和思考等级、不注入代理、`inheritPiAcpEnv: false`、默认权限、手动预授权后备、低思考等级审批、任务不限总时长、额度每 5 分钟刷新、状态放在页脚、编辑器下方最多 3 条任务、折叠长输出、`approvalCounts: false`。未设置的 `model`、`effort`、`command`、`proxy`、`proxyPort` 不出现在示例中。`permission.deny` 可包含显式拒绝规则。
 
 ### 代理
 
@@ -111,9 +113,13 @@ URL 接受 HTTP、HTTPS 和 SOCKS 协议，具体网络能力由官方 CLI 决�
 | `agent` | 无工具的独立模型推理检查权限请求；未决时依次升级到受管 `pi-subagents` 代理和当前 Pi 模型，最后转手动审批。 |
 | `preauth` / `preauthorize` | ACP 客户端任务级预授权；范围外操作采用 `manual` 或 `agent` 后备。 |
 
-在 **Permission Settings** 选择模式及审批模型，或使用 `/agy permission <mode>`。审批推理通过 Pi 模型注册表运行，可能独立消耗所选提供商额度。选择 Subagent 审批模型时，每个模型阶段都在无工具的全新上下文中运行：已配置的 Subagent 提供商/模型，然后是临时 `pi-subagents` 代理（需要可选的 `pi-subagents` 扩展，未安装时跳过该阶段），最后是当前 Pi 模型。阶段失败、超时、返回不完整的操作信息或要求人工时进入下一阶段；有效拒绝和任务取消立即终止，信息不完整的操作不会自动批准。预授权是内存中的客户端策略，不是系统沙箱；冻结规范化路径，精确匹配命令和工作目录，显式拒绝规则优先。审计摘要保存在 Pi 会话的命名空间条目，并记录每个审批阶段，可关闭持久化。
+在 **Permission Settings** 选择模式及审批模型，或使用 `/agy permission <mode>`。审批通过 Pi 模型注册表运行，消耗所选提供商额度。Subagent 模式按“已配置 Subagent → 受管 `pi-subagents` 代理 → 当前 Pi 模型 → 人工”依次处理；Main 模式未决时直接转人工。各模型上下文独立且无工具。受管阶段使用可选的 `pi-subagents` 扩展，未安装时跳过。明确拒绝和取消会终止回退；操作不完整或有歧义时转人工，无界面则取消。
 
-没有可用界面时，需要手动审批的请求会取消。模型、网络或沙箱错误发生后，保持所选权限模式。
+Approval Agent 每层默认 **200 秒**，与思考等级无关。**Stage Timeout** 支持 1000–2147483647 整数毫秒，已有覆盖值继续生效。直接审批默认请求 **32,768 输出 Token**，可设为 256–32768，并按模型声明的输出上限收敛；Pi 和提供商限制同样适用，受管阶段使用宿主输出预算。可配置一次暂时错误或 JSON 格式恢复重试，与原调用共享单层时限；明确决定和输出截断均不重试。
+
+授权来自用户直接输入。原始目标在代理调整、简短续跑及同分支重载后保留；后续限制会撤销已有授权并使待处理决定失效。Agent、工具和委托文本只提供上下文，不新增权限。预授权逐条校验规则、规范化路径，精确匹配命令与工作目录；显式拒绝优先，任务结束清除活动授权。**Permission History** 和 **Whitelist** 展示解析、规划与审批诊断。会话审计摘要记录实际模型、调用次数及耗时，并省略文件正文，可关闭持久化。
+
+官方 CLI 的 Agent/Preauthorize 需要 **Request Review** 或 **Strict**（也审批读取操作）策略。扩展在提交任务前检查所选配置及实际 ACP 模式。绝对路径 `--gemini-dir` 可选择审批配置；ACP 1.5.30 忽略根命令 `--settings`。配置冲突时向用户提供调整指引，不自动扩大权限。预授权是内存中的 ACP 客户端策略，操作系统沙箱仍由官方 CLI 提供。
 
 ### 额度和显示
 

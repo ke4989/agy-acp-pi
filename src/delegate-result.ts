@@ -1,4 +1,5 @@
 import type { AcpDelegateDetails } from "./update-collector.ts";
+import { taskTimeoutLabel } from "./settings.ts";
 
 const OUTPUT_MARKER = "\n\nAGY output:\n";
 export interface SessionDetails {
@@ -19,6 +20,11 @@ export function reportResult(result: ResultText): ResultText {
     `ACP confirmed model: ${config ? single(config.appliedModel) + " [" + (config.modelId ?? "ID not exposed") + "]" : "unconfirmed"}`,
     `ACP confirmed thinking: ${config ? single(config.appliedEffort) + " [" + (config.effortId ?? "ID not exposed") + "]" : "unconfirmed"}`,
     `Duration: ${((result.details.durationMs ?? 0) / 1000).toFixed(1)}s (${result.details.durationMs ?? 0} ms)`,
+    ...(result.details.timeoutMs === undefined ? [] : [`Task time limit: ${taskTimeoutLabel(result.details.timeoutMs)}${result.details.timeoutMs === 0 ? "" : ` (${result.details.timeoutMs} ms execution; human approval waits excluded)`}`]),
+    ...(result.details.executionMs === undefined ? [] : [`Execution: ${(result.details.executionMs / 1000).toFixed(1)}s; human approval wait: ${((result.details.humanWaitMs ?? 0) / 1000).toFixed(1)}s`]),
+    ...(result.details.deadlineAt === undefined ? [] : [`Execution deadline (UTC): ${new Date(result.details.deadlineAt).toISOString()}`]),
+    ...(result.details.failureKind ? [`Failure kind: ${result.details.failureKind}`] : []),
+    ...(result.details.toolFailures?.length ? [`Tool failures reported: ${result.details.toolFailures.length}; inspect the AGY output and verify recovery.`, ...result.details.toolFailures.slice(-5).map(tool => `tool_error: ${single(tool.title).slice(0, 200)} [${single(tool.id)}]`)] : []),
     `Session: ${session?.state ?? "not-established"}; ID: ${session?.id ?? "none"}; resumable: ${session?.resumable ? "yes" : "no"}; branch bound: ${session?.bound ? "yes" : "no"}; ACP child: ${session?.child ?? "not-started"}`,
   ].join("\n");
   const output = result.content.map(item => item.text).join("\n");

@@ -5,13 +5,16 @@ import { resolveAgentConfig } from "./config.ts";
 import { RuntimeOwner, combineSignals } from "./runtime-owner.ts";
 import { SerialQueue } from "./serial-queue.ts";
 import { AGY_SESSION_ENTRY_TYPE, createSessionBinding, createSessionReset, resolveSessionBinding } from "./session-binding.ts";
-import { executionKey, inheritedPort, proxyLabel, readSettings, saveSettings, withProxy, type Settings } from "./settings.ts";
+import { DEFAULT_TASK_TIMEOUT_MS, executionKey, inheritedPort, readSettings, saveSettings, taskTimeoutLabel, taskTimeoutMs, proxyLabel, withProxy, type Settings } from "./settings.ts";
 import { explicitModeAllowed, permissionLaunch } from "./permission-config.ts";
 import { permissionLabel, permissionMode, type PermissionFallback, type PermissionMode, type ReviewerSettings } from "./permission-types.ts";
 import { PermissionManager } from "./permission-manager.ts";
 import { createInference } from "./reviewer.ts";
 import { createManagedInference } from "./managed-reviewer.ts";
-import { AcpCancelledError, isCancellation } from "./errors.ts";
+import { AUTHORIZATION_ENTRY, HumanAuthorization } from "./human-authorization.ts";
+import { assertAcpReviewMode, assertCliReviewPolicy } from "./cli-permission-policy.ts";
+import { AcpAdapterError, AcpCancelledError, isCancellation, failureKind, type FailureKind } from "./errors.ts";
+import { TaskBudget } from "./task-budget.ts";
 import { normalizedText } from "./tool-renderer.ts";
 import { DisplayLayout } from "./display-layout.ts";
 import type { AgentAccess } from "./agent-access.ts";
@@ -24,9 +27,9 @@ import { reportResult, type SessionDetails } from "./delegate-result.ts";
 import { finishedTask, taskLines, visibleTasks, type TaskDetail } from "./task-details.ts";
 import type { AcpDelegateDetails, PartialToolResult } from "./update-collector.ts";
 
-export interface DelegateParams { task: string; model?: string; effort?: string; proxyPort?: number; proxy?: string; newSession?: boolean; permissionMode?: string; permissionFallback?: PermissionFallback; }
+export interface DelegateParams { task: string; model?: string; effort?: string; proxyPort?: number; proxy?: string; timeoutMs?: number; newSession?: boolean; permissionMode?: string; permissionFallback?: PermissionFallback; }
 export type State = "Idle" | "Connecting" | "Configuring" | "Planning permissions" | "Running" | "Reviewing permission" | "Waiting for permission" | "Completed" | "Failed" | "Cancelled";
-export interface TaskStatus { state: State; task: string; startedAt?: number; durationMs?: number; configuration?: Configuration; proxyPort?: number; mode: PermissionMode; fallback: PermissionFallback; error?: string; }
+export interface TaskStatus { state: State; task: string; startedAt?: number; durationMs?: number; timeoutMs?: number; configuration?: Configuration; proxyPort?: number; mode: PermissionMode; fallback: PermissionFallback; error?: string; failureKind?: FailureKind; executionMs?: number; humanWaitMs?: number; deadlineAt?: number; lastProgressAt?: number; noProgressMs?: number; }
 export interface DelegateResult { content: Array<{ type: "text"; text: string }>; details: AcpDelegateDetails; isError?: boolean; }
 export class AgyExecutor {
   readonly owner = new RuntimeOwner();
@@ -41,7 +44,12 @@ export class AgyExecutor {
   lastConfiguration?: Configuration;
   session?: AcpSessionBinding;
   onSettingsChanged?: () => void;
-  humanAuthorization = "";
+  readonly authorization = new HumanAuthorization();
+  captureAuthorization(text: string, source: string): void {
+    const input = this.authorization.capture(text, source);
+    if (input) this.pi.appendEntry(AUTHORIZATION_ENTRY, { event: "input", ...input });
+  }
+  clearAuthorization(): void { this.authorization.clear(); this.pi.appendEntry(AUTHORIZATION_ENTRY, { event: "reset" }); }
   tasks: TaskDetail[] = [];
   #nextTaskId = 1;
   clearTasks(): void { this.tasks = []; }
@@ -89,7 +97,7 @@ export class AgyExecutor {
     const text = (value: string) => normalizedText(value).replace(/\n/g, " ");
     const model = config ? config.appliedModel : this.settings.model ?? "AGY server";
     const effort = config ? config.appliedEffort : this.settings.effort;
-    const elapsed = s.startedAt ? Math.floor((s.durationMs ?? Date.now() - s.startedAt) / 1000) + "s" : undefined;
+    const elapsed = s.startedAt ? Math.floor((s.executionMs ?? s.durationMs ?? Date.now() - s.startedAt) / 1000) + "s" + (s.timeoutMs === undefined ? "" : "/" + taskTimeoutLabel(s.timeoutMs)) : undefined;
     const ui = this.settings.ui;
     const snapshot = this.usage?.snapshot;
     const quota = ui?.quota ? quotaSummary(snapshot, config?.appliedModel ?? this.settings.model, ui.resetCountdown) : undefined;
@@ -112,7 +120,9 @@ export class AgyExecutor {
   }
   async execute(params: DelegateParams, ctx: ExtensionContext, piSignal?: AbortSignal, onUpdate?: (result: PartialToolResult) => void, control: { inspectOnly?: boolean; bind?: boolean; manualAuthorization?: string; serverDefaults?: boolean; userSelectedMode?: boolean } = {}): Promise<DelegateResult> {
     if (!control.inspectOnly && !params.task.trim()) throw new Error("AGY task must not be blank");
-    const humanAuthorization = control.manualAuthorization ?? this.humanAuthorization;
+    const timeoutOverride = params.timeoutMs === undefined ? undefined : taskTimeoutMs(params.timeoutMs);
+    // manualAuthorization is supplied only by the user-entered command/panel, never tool task text.
+    if (control.manualAuthorization) this.captureAuthorization(control.manualAuthorization, "command");
     const record: TaskDetail | undefined = control.inspectOnly ? undefined : { id: this.#nextTaskId++, state: "Queued", task: params.task, requestedModel: params.model ?? this.settings.model, requestedEffort: params.effort ?? this.settings.effort, queuedAt: Date.now() };
     if (record) { this.tasks.push(record); this.#ctx = ctx; this.paint(); }
     try {
@@ -120,6 +130,7 @@ export class AgyExecutor {
       this.#ctx = ctx;
       this.settings = readSettings(this.settingsPath);
       const parsed = splitRequest(params.model ?? (control.serverDefaults ? undefined : this.settings.model), params.effort ?? (params.model || control.serverDefaults ? undefined : this.settings.effort));
+      const humanAuthorization = this.authorization.snapshot().text;
       const mode = permissionMode(params.permissionMode ?? this.settings.permission?.mode ?? "default");
       if (params.permissionMode && mode !== (this.settings.permission?.mode ?? "default") && !control.userSelectedMode && !explicitModeAllowed(mode, humanAuthorization)) throw new Error(`Permission mode ${mode} requires explicit user selection; do not broaden permission mode automatically`);
       const fallback = params.permissionFallback ?? this.settings.permission?.preauthorize?.fallback ?? "manual";
@@ -128,19 +139,35 @@ export class AgyExecutor {
       const child = this.childConfig(params.proxyPort, params.proxy);
       const proxyPort = inheritedPort(child);
       const config = permissionLaunch(child, mode);
+      const requiresReview = !control.inspectOnly && (mode === "agent" || mode === "preauth");
+      if (requiresReview) assertCliReviewPolicy(config, ctx.cwd);
       const startedAt = Date.now();
-      this.status = { state: "Connecting", task: params.task, startedAt, proxyPort, mode, fallback };
-      if (record) Object.assign(record, { state: "Connecting", startedAt, requestedModel: parsed.model, requestedEffort: parsed.effort });
-      const taskTimeout = this.settings.timeoutMs ?? 600000;
-      const timeout = new AbortController(); const timeoutTimer = setTimeout(() => timeout.abort(new Error("AGY task timed out")), taskTimeout);
+      const taskTimeout = timeoutOverride ?? this.settings.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
+      this.status = { state: "Connecting", task: params.task, startedAt, timeoutMs: taskTimeout, proxyPort, mode, fallback };
+      if (record) Object.assign(record, { state: "Connecting", startedAt, timeoutMs: taskTimeout, requestedModel: parsed.model, requestedEffort: parsed.effort });
+      const timeout = new AbortController();
+      const deadlineError = new AcpAdapterError(`AGY task exceeded its execution time limit of ${taskTimeoutLabel(taskTimeout)} (${taskTimeout} ms), excluding manual human approval waits. This is the task deadline, not a network timeout. Increase timeoutMs for this call or change /agy > Task Settings before continuing. The task was stopped; check completed work before resuming.`, undefined, { kind: "task_timeout" });
+      const budget = new TaskBudget(taskTimeout, () => timeout.abort(deadlineError));
+      let lastProgressAt = startedAt, warned = false;
+      const activity = () => { lastProgressAt = Date.now(); warned = false; };
+      const runtime = () => ({ executionMs: Math.round(budget.executionMs), humanWaitMs: Math.round(budget.humanWaitMs), deadlineAt: budget.deadlineAt, lastProgressAt, noProgressMs: Date.now() - lastProgressAt });
+      const updateRuntime = () => { Object.assign(this.status, runtime()); if (record) Object.assign(record, runtime()); };
       const signal = combineSignals(piSignal, invocation.signal, timeout.signal);
       const current = () => invocation.isCurrent() && !signal.aborted;
-      const setState = (state: State) => { if (current()) { this.status.state = state; if (record) record.state = state; this.paint(); } };
+      const setState = (state: State) => { if (current()) { activity(); this.status.state = state; if (record) record.state = state; updateRuntime(); this.paint(); } };
+      const permissionLifetime = new AbortController();
+      const permissionSignal = combineSignals(signal, permissionLifetime.signal);
       const reviewer: ReviewerSettings = this.settings.permission?.reviewer ?? { type: "main", thinkingLevel: "low" };
-      const manager = new PermissionManager({ mode, fallback, humanAuthorization, task: params.task, cwd: resolve(ctx.cwd), deny: this.settings.permission?.deny ?? [], infer: createInference(ctx, reviewer), managedInfer: reviewer.type === "subagent" ? createManagedInference(this.pi, ctx, reviewer) : undefined, mainInfer: reviewer.type === "subagent" ? createInference(ctx, { type: "main", thinkingLevel: reviewer.thinkingLevel, timeoutMs: reviewer.timeoutMs }) : undefined, signal, isCurrent: current, ui: ctx, onState: setState, onChange: () => this.paint(), onAudit: entry => { if (invocation.isCurrent() && this.settings.permission?.audit?.enabled !== false) this.pi.appendEntry("agy-acp/permission", entry); } });
+      const manager = new PermissionManager({ mode, fallback, humanAuthorization, authorization: () => this.authorization.snapshot(), task: params.task, cwd: resolve(ctx.cwd), deny: this.settings.permission?.deny ?? [], infer: createInference(ctx, reviewer), managedInfer: reviewer.type === "subagent" ? createManagedInference(this.pi, ctx, reviewer) : undefined, mainInfer: reviewer.type === "subagent" ? createInference(ctx, { ...reviewer, type: "main" }) : undefined, signal: permissionSignal, isCurrent: () => current() && !permissionSignal.aborted, ui: ctx, onState: setState, onManualWait: waiting => { if (waiting) budget.pause(); else budget.resume(); activity(); updateRuntime(); this.paint(); }, onChange: () => this.paint(), onAudit: entry => { if (invocation.isCurrent() && this.settings.permission?.audit?.enabled !== false) this.pi.appendEntry("agy-acp/permission", entry); } });
       this.permissions = manager;
       if (record) record.counts = manager.counts;
-      const interval = setInterval(() => { if (current()) this.paint(); }, 1000); interval.unref();
+      updateRuntime();
+      const interval = setInterval(() => {
+        if (!current()) return;
+        updateRuntime();
+        if (!budget.paused && !warned && Date.now() - lastProgressAt >= 300_000) { warned = true; if (ctx.hasUI) ctx.ui.notify("AGY has sent no progress updates for 5 minutes. Thinking or tools may still be running; the task remains active. Inspect /agy status or use /agy cancel.", "info"); }
+        this.paint();
+      }, 1000); interval.unref();
       const shouldBind = control.bind ?? !control.inspectOnly;
       let configured: Configuration | undefined;
       let call: ReturnType<AgentAccess["begin"]> | undefined;
@@ -149,8 +176,11 @@ export class AgyExecutor {
       try {
         this.paint();
         await this.access?.ensure(config, control.inspectOnly ? "acp:inspect" : "acp:task", signal);
-        if (!control.inspectOnly) await manager.prepare();
-        if (manager.planError && ctx.hasUI) ctx.ui.notify("AGY preauthorization unavailable: " + manager.planError + "; runtime permission fallback: " + fallback, "warning");
+        if (!control.inspectOnly) {
+          await manager.prepare();
+          if (mode === "preauth" && this.settings.permission?.audit?.enabled !== false) this.pi.appendEntry("agy-acp/permission-plan", { time: new Date().toISOString(), mode, fallback, rules: manager.rules.length, invalidRules: manager.planIssues, error: manager.planError, reviewer, inference: manager.options.infer.lastRun, authorizationMessages: manager.authorization().messageCount });
+        }
+        // Planning diagnostics stay in Permission History/Whitelist; ordinary fallback does not spam notifications.
         const key = executionKey(config, parsed, { mode, fallback, deny: this.settings.permission?.deny ?? [] });
         if (params.newSession && shouldBind) this.reset();
         const binding = shouldBind ? resolveSessionBinding(ctx.sessionManager.getBranch(), { cwd: ctx.cwd, agentKey: key }) : undefined;
@@ -158,28 +188,30 @@ export class AgyExecutor {
         const generation = this.#generation;
         const source = control.inspectOnly ? shouldBind ? "acp:session" : "acp:inspect" : "acp:task";
         call = this.access?.begin(config, config.args, source);
-        const result = await runAcpTask({ task: params.task, cwd: ctx.cwd, config, signal, model: parsed.model, effort: parsed.effort, inspectOnly: control.inspectOnly, sessionId: binding?.sessionId,
+        const task = control.inspectOnly || taskTimeout === 0 ? params.task : `Client runtime budget: ${taskTimeoutLabel(taskTimeout)} (${taskTimeout} ms), deadline (UTC): ${new Date(budget.deadlineAt!).toISOString()}. Includes connection, planning, model review, thinking and tools; manual human approval pauses it and extends the deadline. Output does not renew it. Complete verification or report partial work before expiry. This budget grants no additional permissions.\n\nTask:\n${params.task}`;
+        const result = await runAcpTask({ task, cwd: ctx.cwd, config, signal, model: parsed.model, effort: parsed.effort, inspectOnly: control.inspectOnly, sessionId: binding?.sessionId,
           onSpawn: child => call?.spawned(child.pid),
-          isCurrent: current, onState: setState,
-          onConfigured: configuration => { if (current()) { configured = configuration; if (record) record.configuration = configuration; this.lastConfiguration = configuration; this.status.configuration = configuration; this.paint(); } },
+          isCurrent: current, onState: setState, onActivity: activity,
+          onConfigured: configuration => { if (requiresReview) assertAcpReviewMode(config, configuration.options); if (current()) { configured = configuration; if (record) record.configuration = configuration; this.lastConfiguration = configuration; this.status.configuration = configuration; this.paint(); } },
           onSessionEstablished: session => { sessionInfo = { state: binding ? "resumed" : "new", id: session.sessionId, resumable: session.resumable, bound: shouldBind && session.resumable && generation === this.#generation && current(), child: "closed" }; if (shouldBind && session.resumable && current() && generation === this.#generation) { this.session = createSessionBinding(session.sessionId, resolve(ctx.cwd), key); if (!binding) this.pi.appendEntry(AGY_SESSION_ENTRY_TYPE, this.session); } },
-          onUpdate: partial => { if (current()) onUpdate?.({ ...partial, details: { ...partial.details, ...(configured ? { configuration: configured } : {}), durationMs: Date.now() - startedAt } }); },
+          onUpdate: partial => { if (current()) onUpdate?.({ ...partial, details: { ...partial.details, ...(configured ? { configuration: configured } : {}), durationMs: Date.now() - startedAt, timeoutMs: taskTimeout, ...runtime() } }); },
           requestPermission: request => manager.request(request),
         });
         this.status.state = control.inspectOnly ? "Idle" : "Completed";
-        return { content: [{ type: "text", text: result.text }], details: { ...result.details, session: sessionInfo, durationMs: Date.now() - startedAt } };
+        return { content: [{ type: "text", text: result.text }], details: { ...result.details, session: sessionInfo, durationMs: Date.now() - startedAt, timeoutMs: taskTimeout, ...runtime() } };
       } catch (error) {
-        callError = error; this.access?.failed(config, error);
-        const wasCancelled = isCancellation(error) || signal.aborted;
-        const message = timeout.signal.aborted ? `AGY timed out after ${taskTimeout}ms` : redactText(error instanceof Error ? error.message : String(error));
-        this.status.state = wasCancelled && !timeout.signal.aborted ? "Cancelled" : "Failed";
+        const cause = signal.aborted ? signal.reason === deadlineError ? deadlineError : isCancellation(signal.reason) ? signal.reason : new AcpCancelledError("Task cancelled by user or Pi") : error;
+        callError = cause; this.access?.failed(config, cause);
+        const message = redactText(cause instanceof Error ? cause.message : String(cause));
+        this.status.failureKind = failureKind(cause, configured ? "agent_error" : "acp_connection");
+        this.status.state = isCancellation(cause) ? "Cancelled" : "Failed";
         this.status.error = message;
-        return { content: [{ type: "text", text: this.status.state === "Cancelled" ? "AGY delegation cancelled." : "AGY delegation failed: " + message }], details: { agent: config.label, cwd: resolve(ctx.cwd), updates: [], configuration: configured, session: sessionInfo, durationMs: Date.now() - startedAt, ...(this.status.state === "Cancelled" ? { cancelled: true } : { outcome: "failed" }) }, isError: this.status.state === "Failed" };
-      } finally { call?.finish(callError); clearTimeout(timeoutTimer); clearInterval(interval); this.status.durationMs = Date.now() - startedAt; if (record) { record.state = this.status.state; record.durationMs = this.status.durationMs; record.finishedAt = Date.now(); } this.paint(); manager.finish(); if (!control.inspectOnly && this.settings.usage?.afterTask !== false && !this.owner.stopped) void this.usage?.refresh("after-task"); }
+        return { content: [{ type: "text", text: this.status.state === "Cancelled" ? "AGY delegation cancelled: " + message : "AGY delegation failed: " + message }], details: { agent: config.label, cwd: resolve(ctx.cwd), updates: [], configuration: configured, session: sessionInfo, durationMs: Date.now() - startedAt, timeoutMs: taskTimeout, ...runtime(), failureKind: this.status.failureKind, ...(this.status.state === "Cancelled" ? { cancelled: true } : { outcome: "failed" }) }, isError: this.status.state === "Failed" };
+      } finally { manager.finish(); budget.dispose(); permissionLifetime.abort(new AcpCancelledError("AGY invocation ended")); call?.finish(callError); clearInterval(interval); updateRuntime(); this.status.durationMs = Date.now() - startedAt; if (record) { record.state = this.status.state; record.error = this.status.error; record.failureKind = this.status.failureKind; record.durationMs = this.status.durationMs; record.finishedAt = Date.now(); } this.paint(); if (!control.inspectOnly && this.settings.usage?.afterTask !== false && !this.owner.stopped) void this.usage?.refresh("after-task"); }
     }, combineSignals(piSignal, invocation.signal)));
     return control.inspectOnly ? result : reportResult(result);
     } catch (error) {
-      if (record && !finishedTask(record)) { record.state = isCancellation(error) || piSignal?.aborted ? "Cancelled" : "Failed"; record.finishedAt = Date.now(); record.durationMs = record.startedAt ? Date.now() - record.startedAt : 0; }
+      if (record && !finishedTask(record)) { record.state = isCancellation(error) || piSignal?.aborted ? "Cancelled" : "Failed"; record.finishedAt = Date.now(); record.durationMs = record.startedAt ? Date.now() - record.startedAt : 0; record.failureKind = failureKind(error, "acp_configuration"); record.error = redactText(error instanceof Error ? error.message : String(error)); }
       throw error;
     } finally {
       let recent = 0;

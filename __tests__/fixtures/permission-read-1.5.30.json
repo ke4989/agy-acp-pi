@@ -1,0 +1,31 @@
+{
+  "sessionId": "87b3ef37-036a-499f-9cc8-c170304af2e7",
+  "toolCall": {
+    "toolCallId": "call_1910242146382500562",
+    "title": "File seed.txt",
+    "name": "read_file",
+    "kind": "read",
+    "status": "pending",
+    "locations": [
+      {
+        "path": "__WORKSPACE__\\seed.txt"
+      }
+    ],
+    "rawInput": {
+      "Path": "__WORKSPACE__\\seed.txt"
+    },
+    "sessionUpdate": "tool_call_update"
+  },
+  "options": [
+    {
+      "optionId": "allow",
+      "name": "Allow",
+      "kind": "allow_once"
+    },
+    {
+      "optionId": "deny",
+      "name": "Deny",
+      "kind": "reject_once"
+    }
+  ]
+}

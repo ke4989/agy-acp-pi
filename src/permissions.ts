@@ -21,6 +21,7 @@ export async function requestPermissionFromPi(
   context: PermissionContext,
   signal: AbortSignal,
   isCurrent: () => boolean = () => true,
+  diagnostics: readonly string[] = [],
 ): Promise<acp.RequestPermissionResponse> {
   const cancelled: acp.RequestPermissionResponse = { outcome: { outcome: "cancelled" } };
   if (signal.aborted || !isCurrent() || !context.hasUI) {
@@ -30,7 +31,7 @@ export async function requestPermissionFromPi(
     option.name + " [" + option.optionId + "] (" + option.kind + ")"
   );
   const selected = await context.ui.select(
-    normalizedText("AGY permission: " + (request.toolCall.name ?? request.toolCall.kind ?? request.toolCall.toolCallId) + "\nAgent title (not authorization): " + (request.toolCall.title ?? "") + "\nPaths: " + (request.toolCall.locations?.map(item => item.path).join(", ") ?? "not supplied") + "\nInput: " + JSON.stringify(redact(request.toolCall.rawInput ?? "not supplied"))),
+    normalizedText("AGY permission: " + (request.toolCall.name ?? request.toolCall.kind ?? request.toolCall.toolCallId) + (diagnostics.length ? "\n" + diagnostics.join("\n") : "") + "\nAgent title (not authorization): " + (request.toolCall.title ?? "") + "\nPaths: " + (request.toolCall.locations?.map(item => item.path).join(", ") ?? "not supplied") + "\nInput: " + JSON.stringify(redact(request.toolCall.rawInput ?? "not supplied"))),
     labels,
     { signal },
   );

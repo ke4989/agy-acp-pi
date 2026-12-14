@@ -9,6 +9,22 @@ function isSensitiveKey(key: string): boolean {
   return SENSITIVE_KEY.test(key.replace(/[^a-z0-9]/gi, "").toLowerCase());
 }
 
+export type FailureKind = "cancelled" | "task_timeout" | "acp_timeout" | "acp_connection" | "acp_configuration" | "acp_error" | "network_timeout" | "network_error" | "cli_timeout" | "cli_error" | "authentication" | "agent_error" | "tool_error" | "unknown";
+
+/** Network timeout requires a recognized transport code, never generic timeout wording. */
+export function failureKind(error: unknown, fallback: FailureKind = "unknown"): FailureKind {
+  const seen = new Set<unknown>();
+  for (let current = error; current instanceof Error && !seen.has(current); current = current.cause) {
+    seen.add(current);
+    if (current instanceof AcpCancelledError) return "cancelled";
+    if (current instanceof AcpAdapterError && current.kind !== "acp_error") return current.kind;
+    const code = (current as NodeJS.ErrnoException).code;
+    if (["ETIMEDOUT", "ESOCKETTIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"].includes(code ?? "")) return "network_timeout";
+    if (["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ENETUNREACH", "EHOSTUNREACH", "EPIPE"].includes(code ?? "")) return "network_error";
+  }
+  return fallback;
+}
+
 export class AcpCancelledError extends Error {
   constructor(message = "ACP delegation cancelled") {
     super(message);
@@ -19,8 +35,11 @@ export class AcpCancelledError extends Error {
 export class AcpAdapterError extends Error {
   readonly stderr: string | undefined;
 
-  constructor(message: string, stderr?: string, options?: ErrorOptions) {
+  readonly kind: FailureKind;
+
+  constructor(message: string, stderr?: string, options?: ErrorOptions & { kind?: FailureKind }) {
     super(message, options);
+    this.kind = options?.kind ?? "acp_error";
     this.name = "AcpAdapterError";
     this.stderr = stderr;
   }
@@ -84,7 +103,7 @@ export function formatErrorData(data: unknown): string {
   }
 }
 
-export function asAdapterError(error: unknown, stderr: string): AcpAdapterError {
+export function asAdapterError(error: unknown, stderr: string, fallback: FailureKind = "acp_error"): AcpAdapterError {
   const diagnostic = boundedText(stderr.trim());
   const baseMessage = errorMessage(error);
   const message = diagnostic && !baseMessage.includes("\nACP stderr:\n")
@@ -92,5 +111,6 @@ export function asAdapterError(error: unknown, stderr: string): AcpAdapterError 
     : baseMessage;
   return new AcpAdapterError(message, diagnostic || undefined, {
     cause: error instanceof Error ? error : undefined,
+    kind: failureKind(error, fallback),
   });
 }

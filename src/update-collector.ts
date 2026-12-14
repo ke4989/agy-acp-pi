@@ -2,6 +2,7 @@ import type * as acp from "@agentclientprotocol/sdk";
 import { lifecycleUpdate } from "./lifecycle.ts";
 import type { Configuration } from "./session-config.ts";
 import type { SessionDetails } from "./delegate-result.ts";
+import type { FailureKind } from "./errors.ts";
 
 const MAX_FINAL_CHARS = 50_000;
 const MAX_EVENT_TEXT_CHARS = 500;
@@ -24,6 +25,14 @@ export interface AcpDelegateDetails {
   readonly cancelled?: boolean;
   readonly configuration?: Configuration;
   readonly durationMs?: number;
+  readonly timeoutMs?: number;
+  readonly executionMs?: number;
+  readonly humanWaitMs?: number;
+  readonly deadlineAt?: number;
+  readonly lastProgressAt?: number;
+  readonly noProgressMs?: number;
+  readonly failureKind?: FailureKind;
+  readonly toolFailures?: readonly { id: string; title: string; kind: "tool_error" }[];
   readonly outcome?: "failed";
   readonly status?: "Completed" | "Failed" | "Cancelled";
   readonly session?: SessionDetails;

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.2
+
+- Preserve direct-user authorization across continuation and branch reload; apply later restrictions and retire task grants. Parse real AGY command/write/edit requests, validate preauthorization rules independently, and improve redacted permission diagnostics without changing the review escalation order.
+- Check official CLI review policies and live ACP modes before and during Agent/Preauthorize work; report notification-time policy violations as task failures. Keep exact grants, explicit denials and cancellation boundaries.
+- Default task execution to unlimited; add per-call and persistent execution limits, pause explicit budgets during manual approval, and retain independent setup/reviewer/CLI deadlines. Report typed failures and current unrecovered tool failures with scoped process/timer cleanup.
+- Stop Windows CLI and ACP shim process trees on cancellation, expiry and transport failures while preserving cross-spawn launches.
+- Default every Approval Agent stage to 200 seconds and direct output requests to 32,768 tokens. Retain existing overrides, allow longer custom deadlines within the Node timer range, respect model limits, and prevent retries on truncated output.
+- Update the control panel, tools, configuration example, concise Skill guidance and bilingual documentation. Add public-source regression tests and package-loading checks while retaining environment/direct proxy defaults, URL/session/task overrides, cross-spawn shims, runtime dependencies and MIT attribution.
+
 ## 0.1.1 - 2026-12-13
 
 - Give quota documents priority over the action list so all shared pools fit when space allows; show the content range and paging controls for smaller terminals. Fix third-party quota rows being hidden below their group heading.

@@ -9,10 +9,24 @@ import type { UsagePreferences } from "./usage.ts";
 
 export interface UiPreferences { widget?: boolean; status?: boolean; model?: boolean; proxy?: boolean; permission?: boolean; quota?: boolean; resetCountdown?: boolean; elapsed?: boolean; approvalCounts?: boolean; collapseOutput?: boolean; statusPlacement?: "footer" | "aboveEditor"; taskPlacement?: "aboveEditor" | "belowEditor"; taskMaxRows?: number; taskKeepRecent?: boolean; }
 export interface Settings { command?: string; inheritPiAcpEnv?: boolean; proxy?: string; model?: string; effort?: string; proxyPort?: number; ui?: UiPreferences; timeoutMs?: number; permission?: PermissionSettings; usage?: UsagePreferences; }
+export const DEFAULT_TASK_TIMEOUT_MS = 0;
+export const MAX_TASK_TIMEOUT_MS = 2147483647;
+export function taskTimeoutMs(value: unknown): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || (value !== 0 && value < 1000) || value > MAX_TASK_TIMEOUT_MS) throw new Error("Task timeoutMs must be 0 (unlimited) or an integer from 1000 to 2147483647 (milliseconds)");
+  return value;
+}
+export function taskTimeoutMinutes(value: string): number {
+  const ms = Number(value) * 60000;
+  if (!value.trim() || !Number.isFinite(ms) || ms < 0 || (ms > 0 && ms < 1000)) throw new Error("Task minutes must be 0 (unlimited) or at least 1 second");
+  return taskTimeoutMs(Math.round(ms));
+}
+export function taskTimeoutLabel(value: number): string { return value === 0 ? "Unlimited" : value % 60000 === 0 ? `${value / 60000} min` : `${value / 1000} s`; }
 export function port(value: number): number { if (!Number.isInteger(value) || value < 1 || value > 65535) throw new Error("proxyPort must be an integer from 1 to 65535"); return value; }
 export function readSettings(path: string): Settings {
   if (!existsSync(path)) return {};
-  const input: unknown = JSON.parse(readFileSync(path, "utf8"));
+  return validateSettings(JSON.parse(readFileSync(path, "utf8")));
+}
+function validateSettings(input: unknown): Settings {
   if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("agy-acp config must be a JSON object");
   const data = input as Record<string, unknown>;
   for (const key of Object.keys(data)) if (!["command", "inheritPiAcpEnv", "proxy", "model", "effort", "proxyPort", "ui", "timeoutMs", "permission", "usage"].includes(key)) throw new Error(`Unknown agy-acp config field: ${key}`);
@@ -20,7 +34,7 @@ export function readSettings(path: string): Settings {
   if (data.proxy !== undefined) proxyAddress(data.proxy as string);
   for (const key of ["command", "model", "effort"] as const) if (data[key] !== undefined && (typeof data[key] !== "string" || !data[key].trim())) throw new Error(`${key} must be a nonblank string`);
   if (data.proxyPort !== undefined) port(data.proxyPort as number);
-  if (data.timeoutMs !== undefined && (typeof data.timeoutMs !== "number" || !Number.isInteger(data.timeoutMs) || data.timeoutMs < 1000)) throw new Error("timeoutMs must be an integer >= 1000");
+  if (data.timeoutMs !== undefined) taskTimeoutMs(data.timeoutMs);
   if (data.ui !== undefined) {
     if (!data.ui || typeof data.ui !== "object" || Array.isArray(data.ui)) throw new Error("ui must be an object");
     for (const [key, value] of Object.entries(data.ui)) {
@@ -43,6 +57,7 @@ export function readSettings(path: string): Settings {
   return data as Settings;
 }
 export function saveSettings(path: string, settings: Settings): void {
+  validateSettings(settings);
   mkdirSync(dirname(path), { recursive: true });
   const temporary = path + "." + randomUUID() + ".tmp";
   writeFileSync(temporary, JSON.stringify(settings, null, 2) + "\n", { mode: 0o600 });

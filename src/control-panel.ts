@@ -6,8 +6,10 @@ import { dirname, join } from "node:path";
 import { createConnection } from "node:net";
 import { PanelMenu, type MenuItem } from "./panel-menu.ts";
 import { available, selector, values, type Configuration } from "./session-config.ts";
-import { permissionLabel, permissionModes, type ReviewerSettings } from "./permission-types.ts";
-import { inheritedPort, port, proxyAddress, proxyLabel, type Settings, type UiPreferences } from "./settings.ts";
+import { MAX_REVIEWER_TIMEOUT_MS, permissionLabel, permissionModes, type ReviewerSettings } from "./permission-types.ts";
+import { permissionHistory, permissionHistoryLines } from "./permission-diagnostics.ts";
+import { reviewerTimeout, reviewerTokens } from "./reviewer.ts";
+import { DEFAULT_TASK_TIMEOUT_MS, inheritedPort, port, proxyAddress, proxyLabel, taskTimeoutLabel, taskTimeoutMinutes, type Settings, type UiPreferences } from "./settings.ts";
 import { AgyExecutor, type DelegateParams } from "./executor.ts";
 import { type UsageService } from "./usage.ts";
 import { PACKAGE_VERSION } from "./version.ts";
@@ -66,15 +68,16 @@ export class ControlPanel {
     try {
       if (page === "usage") { await this.usagePage(ctx); return; }
       if (page === "model") { await this.modelPage(ctx); return; }
+      if (page === "timeout") { await this.taskSettingsPage(ctx); return; }
       if (page === "permission") { await this.permissionPage(ctx); return; }
       if (page === "reviewer") { await this.reviewerPage(ctx); return; }
       while (!this.#stopped) {
         const selected = await this.menu(ctx, "Antigravity Control Panel", () => {
           const e = this.executor, s = e.status;
-          return [`Status: ${s.state} · short-lived ACP child per operation`, `Default: ${e.settings.model ?? "AGY server default"} · ${e.settings.effort ?? "server effort"}`, `Actual last confirmed: ${e.lastConfiguration ? e.lastConfiguration.appliedModel + " " + e.lastConfiguration.appliedEffort : "not queried"}`, `Proxy: ${proxyLabel(e.childConfig())} · ${permissionLabel(e.settings.permission?.mode ?? "default", e.settings.permission?.preauthorize?.fallback)}`, `Quota: ${this.usage.snapshot.loading ? "refreshing" : this.usage.snapshot.data ? "available" + (this.usage.snapshot.stale ? " (cached)" : "") : "unknown"}`];
-        }, () => [action("model", "Model & Thinking"), action("proxy", "Proxy Settings"), action("permission", "Permission Settings"), action("usage", "Usage & Quotas"), action("session", "Session Management"), action("display", "Display & Preferences"), action("diagnostics", "Diagnostics"), action("run", "Run a Task"), action("close", "Close")]);
+          return [`Status: ${s.state} · short-lived ACP child per operation`, `Default: ${e.settings.model ?? "AGY server default"} · ${e.settings.effort ?? "server effort"}`, `Task time limit: ${taskTimeoutLabel(e.settings.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS)} · execution limit`, `Actual last confirmed: ${e.lastConfiguration ? e.lastConfiguration.appliedModel + " " + e.lastConfiguration.appliedEffort : "not queried"}`, `Proxy: ${proxyLabel(e.childConfig())} · ${permissionLabel(e.settings.permission?.mode ?? "default", e.settings.permission?.preauthorize?.fallback)}`, `Quota: ${this.usage.snapshot.loading ? "refreshing" : this.usage.snapshot.data ? "available" + (this.usage.snapshot.stale ? " (cached)" : "") : "unknown"}`];
+        }, () => [action("model", "Model & Thinking"), action("timeout", "Task Settings"), action("proxy", "Proxy Settings"), action("permission", "Permission Settings"), action("usage", "Usage & Quotas"), action("session", "Session Management"), action("display", "Display & Preferences"), action("diagnostics", "Diagnostics"), action("run", "Run a Task"), action("close", "Close")]);
         if (!selected || selected === "close") break;
-        try { if (selected === "model") await this.modelPage(ctx); else if (selected === "proxy") await this.proxyPage(ctx); else if (selected === "permission") await this.permissionPage(ctx); else if (selected === "usage") await this.usagePage(ctx); else if (selected === "session") await this.sessionPage(ctx); else if (selected === "display") await this.displayPage(ctx); else if (selected === "diagnostics") await this.diagnosticsPage(ctx); else if (selected === "run") { const task = await this.runPage(ctx); if (task) { this.submit(task, ctx); break; } } }
+        try { if (selected === "model") await this.modelPage(ctx); else if (selected === "timeout") await this.taskSettingsPage(ctx); else if (selected === "proxy") await this.proxyPage(ctx); else if (selected === "permission") await this.permissionPage(ctx); else if (selected === "usage") await this.usagePage(ctx); else if (selected === "session") await this.sessionPage(ctx); else if (selected === "display") await this.displayPage(ctx); else if (selected === "diagnostics") await this.diagnosticsPage(ctx); else if (selected === "run") { const task = await this.runPage(ctx); if (task) { this.submit(task, ctx); break; } } }
         catch (error) { if (!this.#stopped) ctx.ui.notify(error instanceof Error ? error.message : String(error), "error"); }
       }
     } finally { this.#active = false; }
@@ -105,6 +108,19 @@ export class ControlPanel {
       }
     }
   }
+  async taskSettingsPage(ctx: ExtensionContext): Promise<void> {
+    while (!this.#stopped) {
+      const e = this.executor;
+      const selected = await this.menu(ctx, "Task Settings", () => [`Default execution limit: ${taskTimeoutLabel(e.settings.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS)}`, ...(e.status.timeoutMs === undefined ? [] : [`Active / last task limit: ${taskTimeoutLabel(e.status.timeoutMs)}`]), "Default: Unlimited. Custom limits count connection, model review, thinking and tools; manual human approval and queue waits are excluded.", "Changes affect future tasks. CLI, ACP setup and reviewer deadlines stay independent."], () => [action("unlimited", "Unlimited"), action("limit", "Custom Minutes"), action("default", "Restore Default (Unlimited)"), action("back", "Back")]);
+      if (!selected || selected === "back") return;
+      const { timeoutMs: _timeout, ...settings } = e.settings;
+      if (selected === "default") { await this.save(ctx, settings); continue; }
+      if (selected === "unlimited") { await this.save(ctx, { ...settings, timeoutMs: 0 }); continue; }
+      const value = await ctx.ui.input("Execution minutes (0 = unlimited; blank = unlimited default)", e.settings.timeoutMs === undefined ? "" : String(e.settings.timeoutMs / 60000), { signal: this.#abort.signal });
+      if (value === undefined) continue;
+      await this.save(ctx, { ...settings, ...(value.trim() ? { timeoutMs: taskTimeoutMinutes(value) } : {}) });
+    }
+  }
   async proxyPage(ctx: ExtensionContext): Promise<void> {
     while (!this.#stopped) {
       const e = this.executor; const selected = await this.menu(ctx, "Proxy Settings", () => [`Effective: ${proxyLabel(e.childConfig())}`, `PI_ACP_ENV inheritance: ${e.settings.inheritPiAcpEnv ?? (process.env.AGY_ACP_INHERIT_PI_ACP_ENV === "1") ? "enabled" : "disabled"}`, "Default: inherit the parent process environment.", "Changes affect future AGY children only."], () => [action("default", "Set Persistent Local Port"), action("url", "Set Persistent Proxy URL"), action("session", "Set Pi Session Port or URL"), action("clear", "Clear Pi Session Override"), action("inherit", "Clear Proxy / Inherit Environment"), action("env", "Toggle PI_ACP_ENV Inheritance"), action("test", "Test Local Proxy TCP Connection"), action("agy", "Test AGY Access (No Inference)", undefined, e.busy), action("back", "Back")]);
@@ -131,14 +147,14 @@ export class ControlPanel {
       else if (selected === "reviewer") await this.reviewerPage(ctx);
       else if (selected === "fallback") { const fallback = await this.choose(ctx, "Outside task whitelist", [action("manual", "Manual approval"), action("agent", "Agent approval")], permission.preauthorize?.fallback ?? "manual"); if (fallback) await this.save(ctx, { ...this.executor.settings, permission: { ...permission, preauthorize: { scope: "task", fallback: fallback as "manual" | "agent" } } }); }
       else if (selected === "audit") await this.save(ctx, { ...this.executor.settings, permission: { ...permission, audit: { enabled: permission.audit?.enabled === false } } });
-      else if (selected === "whitelist") await this.info(ctx, "ACP Client Task Whitelist", ["Scope: this task only. The next task plans a new whitelist.", ...(this.executor.permissions?.rules.map(rule => JSON.stringify(rule)) ?? ["No task plan"])]);
-      else if (selected === "history") await this.info(ctx, "Permission Audit", this.executor.permissions?.history.flatMap(entry => [`${entry.time} · ${entry.tool} · ${entry.source}${entry.reviewer ? " / " + entry.reviewer : ""} · ${entry.decision} · ${entry.reason}`, ...(entry.reviewAttempts?.map(attempt => `  ${attempt.reviewer}: ${attempt.outcome} · ${attempt.reason}`) ?? [])]) ?? ["No permission requests"]);
+      else if (selected === "whitelist") await this.info(ctx, "ACP Client Task Whitelist", ["Scope: this task only. The next task plans a new whitelist.", ...(this.executor.permissions?.planError ? ["Plan: " + this.executor.permissions.planError] : []), ...(this.executor.permissions?.planIssues ?? []), ...(this.executor.permissions?.plannedRules.map(rule => JSON.stringify(rule)) ?? ["No task plan"])]);
+      else if (selected === "history") await this.info(ctx, "Permission Audit", permissionHistoryLines(permissionHistory(ctx.sessionManager.getBranch(), this.executor.permissions?.history)));
     }
   }
   async reviewerPage(ctx: ExtensionContext): Promise<void> {
     while (!this.#stopped) {
       const reviewer: ReviewerSettings = this.executor.settings.permission?.reviewer ?? { type: "main", thinkingLevel: "low" };
-      const selected = await this.menu(ctx, "Approval Agent", () => [`Type: ${reviewer.type} · ${reviewer.type === "main" ? "current Pi model" : `${reviewer.provider ?? "current provider"}/${reviewer.model ?? "current model"}`}`, `Thinking: ${reviewer.thinkingLevel ?? "low"} · timeout ${reviewer.timeoutMs ?? 20000}ms`, "Changes save immediately. Each model stage has this timeout; all contexts have no tools.", ...(reviewer.type === "subagent" && !(reviewer.provider && reviewer.model) ? ["Select Provider & Model to activate Subagent review; until then Main review is used."] : []), reviewer.type === "subagent" ? "Fallback: Subagent → pi-subagents → Main → manual." : "Fallback: Main → manual.", "No UI: unresolved requests are cancelled."], () => [action("type", "Reviewer Type"), action("provider", "Provider & Model"), action("thinking", "Thinking Level"), action("timeout", "Timeout (ms)"), action("back", "Back")]);
+      const selected = await this.menu(ctx, "Approval Agent", () => [`Type: ${reviewer.type} · ${reviewer.type === "main" ? "current Pi model" : `${reviewer.provider ?? "current provider"}/${reviewer.model ?? "current model"}`}`, `Thinking: ${reviewer.thinkingLevel ?? "low"} · timeout ${reviewerTimeout(reviewer)}ms${reviewer.timeoutMs === undefined ? " (default)" : ""}`, `Direct output request: ${reviewerTokens(reviewer)} tokens · ${reviewer.retries ?? 1} recovery retry`, "Changes save immediately. Each stage has a total deadline; all contexts have no tools. Pi applies model/provider output limits; managed output uses the host budget.", ...(reviewer.type === "subagent" && !(reviewer.provider && reviewer.model) ? ["Select Provider & Model to activate Subagent review; until then Main review is used."] : []), reviewer.type === "subagent" ? "Fallback: Subagent → pi-subagents → Main → manual." : "Fallback: Main → manual.", "No UI: unresolved requests are cancelled."], () => [action("type", "Reviewer Type"), action("provider", "Provider & Model"), action("thinking", "Thinking Level"), action("timeout", "Stage Timeout (ms; default 200 seconds)"), action("tokens", "Direct Output Token Limit"), action("retries", "Direct Recovery Retries"), action("back", "Back")]);
       if (!selected || selected === "back") return;
       let updated: ReviewerSettings = { ...reviewer };
       if (selected === "type") { const type = await this.choose(ctx, "Reviewer type", [action("main", "Main · current Pi model"), action("subagent", "Subagent · separate model")], reviewer.type); if (!type) continue; updated.type = type as "main" | "subagent"; }
@@ -151,7 +167,9 @@ export class ControlPanel {
         updated = { ...reviewer, type: "subagent", provider, model };
       }
       else if (selected === "thinking") { const level = await this.choose(ctx, "Reviewer thinking", ["off", "minimal", "low", "medium", "high", "xhigh"].map(value => action(value, value)), reviewer.thinkingLevel ?? "low"); if (!level) continue; updated.thinkingLevel = level as ReviewerSettings["thinkingLevel"]; }
-      else if (selected === "timeout") { const value = await ctx.ui.input("Approval timeout in ms (>=1000)", String(reviewer.timeoutMs ?? 20000), { signal: this.#abort.signal }); if (value === undefined) continue; const timeout = Number(value); if (!Number.isInteger(timeout) || timeout < 1000) throw new Error("Invalid reviewer timeout"); updated.timeoutMs = timeout; }
+      else if (selected === "timeout") { const value = await ctx.ui.input(`Approval timeout: 1000–${MAX_REVIEWER_TIMEOUT_MS}ms; blank = 200 seconds`, reviewer.timeoutMs === undefined ? "" : String(reviewer.timeoutMs), { signal: this.#abort.signal }); if (value === undefined) continue; if (!value.trim()) delete updated.timeoutMs; else { const timeout = Number(value); if (!Number.isInteger(timeout) || timeout < 1000 || timeout > MAX_REVIEWER_TIMEOUT_MS) throw new Error("Invalid reviewer timeout"); updated.timeoutMs = timeout; } }
+      else if (selected === "tokens") { const value = await ctx.ui.input("Direct output tokens: 256–32768; blank = 32768 (model limits apply)", reviewer.maxTokens === undefined ? "" : String(reviewer.maxTokens), { signal: this.#abort.signal }); if (value === undefined) continue; if (!value.trim()) delete updated.maxTokens; else { const tokens = Number(value); if (!Number.isInteger(tokens) || tokens < 256 || tokens > 32768) throw new Error("Invalid reviewer token limit"); updated.maxTokens = tokens; } }
+      else if (selected === "retries") { const value = await this.choose(ctx, "Direct recovery retries (shared deadline)", [action("0", "No retry"), action("1", "One transient/format retry")], String(reviewer.retries ?? 1)); if (value === undefined) continue; updated.retries = Number(value); }
       await this.save(ctx, { ...this.executor.settings, permission: { ...this.executor.settings.permission, reviewer: updated } });
     }
   }
@@ -170,7 +188,7 @@ export class ControlPanel {
   }
   async sessionPage(ctx: ExtensionContext): Promise<void> {
     while (!this.#stopped) {
-      const e = this.executor; const selected = await this.menu(ctx, "Session Management", () => [`State: ${e.status.state} · child is closed between operations`, `Bound ACP ID: ${e.session?.sessionId ?? "none"}`, `Actual: ${e.lastConfiguration?.appliedModel ?? "unknown"} ${e.lastConfiguration?.appliedEffort ?? ""}`, `Last task: ${e.status.task.slice(0, 90) || "none"}`], () => [action("new", "Create New AGY Session", "Start a fresh context.", e.busy), action("resume", "Resume Bound Branch Session", "Resume errors are reported.", e.busy || !e.session), action("cancel", "Cancel Active & Queued Work"), action("reset", "Disconnect / Reset Branch Binding", "Future tasks start a new context."), action("last", "View Recent Task Status"), action("back", "Back")]);
+      const e = this.executor; const selected = await this.menu(ctx, "Session Management", () => [`State: ${e.status.state} · child is closed between operations`, `Bound ACP ID: ${e.session?.sessionId ?? "none"}`, `Actual: ${e.lastConfiguration?.appliedModel ?? "unknown"} ${e.lastConfiguration?.appliedEffort ?? ""}`, `Last task: ${e.status.task.slice(0, 90) || "none"}`], () => [action("new", "Create New AGY Session", "Does not delete AGY history.", e.busy), action("resume", "Resume Bound Branch Session", "Explicit resume; no silent replacement if it fails.", e.busy || !e.session), action("cancel", "Cancel Active & Queued Work"), action("reset", "Disconnect / Reset Branch Binding", "Future tasks get a new context; remote history is retained."), action("last", "View Recent Task Status"), action("back", "Back")]);
       if (!selected || selected === "back") return;
       if (selected === "cancel") e.cancel();
       else if (selected === "last") await this.info(ctx, "Last AGY Task", JSON.stringify(e.status, null, 2).split("\n"));
@@ -209,10 +227,11 @@ export class ControlPanel {
     const task = await ctx.ui.editor("Task for AGY", ""); if (!task?.trim()) return undefined;
     const params: DelegateParams = { task };
     while (!this.#stopped) {
-      const selected = await this.menu(ctx, "Run a Task", () => [task.replace(/\n/g, " ").slice(0, 140), "Overrides below apply to this task only."], () => [action("model", "Model: " + (params.model ?? "use default")), action("effort", "Thinking: " + (params.effort ?? "use default")), action("proxy", "Proxy: " + (params.proxyPort ?? (params.proxy ? "custom URL" : "use default/session"))), action("permission", "Permission: " + (params.permissionMode ?? "use default")), action("new", "New Session: " + (params.newSession ? "Yes" : "No")), action("run", "Submit Task"), action("cancel", "Cancel")]);
+      const selected = await this.menu(ctx, "Run a Task", () => [task.replace(/\n/g, " ").slice(0, 140), `Execution limit: ${taskTimeoutLabel(params.timeoutMs ?? this.executor.settings.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS)} · manual human approval excluded`, "Overrides below apply to this task only; 0 = unlimited, blank inherits the default."], () => [action("model", "Model: " + (params.model ?? "use default")), action("effort", "Thinking: " + (params.effort ?? "use default")), action("proxy", "Proxy: " + (params.proxyPort ?? (params.proxy ? "custom URL" : "use default/session"))), action("permission", "Permission: " + (params.permissionMode ?? "use default")), action("timeout", "Execution Limit: " + (params.timeoutMs === undefined ? "use default" : taskTimeoutLabel(params.timeoutMs))), action("new", "New Session: " + (params.newSession ? "Yes" : "No")), action("run", "Submit Task"), action("cancel", "Cancel")]);
       if (!selected || selected === "cancel") return undefined;
       if (selected === "run") return params;
       if (selected === "new") params.newSession = !params.newSession;
+      else if (selected === "timeout") { const value = await ctx.ui.input("Execution minutes (0 = unlimited; blank = inherit default)", params.timeoutMs === undefined ? "" : String(params.timeoutMs / 60000), { signal: this.#abort.signal }); if (value === undefined) continue; if (value.trim()) params.timeoutMs = taskTimeoutMinutes(value); else delete params.timeoutMs; }
       else if (selected === "permission") { const mode = await this.choose(ctx, "Task permission override", [action("inherit", "Use default"), ...permissionModes.map(mode => action(mode, permissionLabel(mode), permissionDescriptions[mode]))], params.permissionMode ?? "inherit"); if (mode === "inherit") delete params.permissionMode; else if (mode) params.permissionMode = mode; }
       else if (selected === "proxy") { const value = await ctx.ui.input("Task proxy port or full URL (blank clears override)", "", { signal: this.#abort.signal }); if (value !== undefined) { delete params.proxyPort; delete params.proxy; if (value.trim()) { if (/^\d+$/.test(value.trim())) params.proxyPort = port(Number(value)); else params.proxy = proxyAddress(value.trim()); } } }
       else { const config = await this.inspect(ctx, params.model ?? this.executor.settings.model, params.effort ?? (params.model ? undefined : this.executor.settings.effort)); const option = selector(config.options, selected === "model" ? "model" : "effort"); if (!option) throw new Error("Server did not expose this selector"); const options = values(option); const chosen = await this.choose(ctx, selected, options.map(item => action(item.value, item.name, item.value)), selected === "model" ? params.model ?? this.executor.settings.model ?? config.modelId : params.effort ?? (params.model ? config.effortId : this.executor.settings.effort ?? config.effortId)); if (chosen) { params[selected as "model" | "effort"] = chosen; if (selected === "model") delete params.effort; } }

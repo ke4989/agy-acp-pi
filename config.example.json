@@ -1,6 +1,6 @@
 {
   "inheritPiAcpEnv": false,
-  "timeoutMs": 600000,
+  "timeoutMs": 0,
   "permission": {
     "mode": "default",
     "reviewer": { "type": "main", "thinkingLevel": "low" },
