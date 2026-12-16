@@ -7,7 +7,7 @@
 - Default task execution to unlimited; add per-call and persistent execution limits, pause explicit budgets during manual approval, and retain independent setup/reviewer/CLI deadlines. Report typed failures and current unrecovered tool failures with scoped process/timer cleanup.
 - Stop Windows CLI and ACP shim process trees on cancellation, expiry and transport failures while preserving cross-spawn launches.
 - Default every Approval Agent stage to 200 seconds and direct output requests to 32,768 tokens. Retain existing overrides, allow longer custom deadlines within the Node timer range, respect model limits, and prevent retries on truncated output.
-- Update the control panel, tools, configuration example, concise Skill guidance and bilingual documentation. Add public-source regression tests and package-loading checks while retaining environment/direct proxy defaults, URL/session/task overrides, cross-spawn shims, runtime dependencies and MIT attribution.
+- Update the control panel, tools, configuration example, concise Skill guidance and bilingual documentation. Keep the public repository focused on runtime source and user documentation while retaining environment/direct proxy defaults, URL/session/task overrides, cross-spawn shims, runtime dependencies and MIT attribution.
 
 ## 0.1.1 - 2026-12-13
 

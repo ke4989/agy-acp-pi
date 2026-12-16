@@ -17,3 +17,16 @@ coverage/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db
+
+# Public repository: runtime source and user documentation only.
+/AGENTS.md
+/__tests__/
+/tests/
+/test/
+/scripts/
+/tsconfig*.json
+/vitest.config.*
+/test-results/
+/playwright-report/
+/docs/internal/
+/docs/development/

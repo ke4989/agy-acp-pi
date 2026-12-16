@@ -75,7 +75,7 @@ interface AcpCleanupResources {
   readonly terminateProcess?: () => Promise<unknown>;
 }
 
-/** @internal Exported for focused cleanup regression tests. */
+/** Close session, transport and child process resources in order. */
 export async function cleanupAcpResources(
   resources: AcpCleanupResources,
   closeGraceMs = CLOSE_GRACE_MS,
