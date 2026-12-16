@@ -38,9 +38,11 @@ Use the user's chosen mode, or inherit configured permissions.
 | Plan task-scoped permission rules | `permissionMode: "preauth"` |
 | Preauthorize, then review uncovered operations | `permissionMode: "preauth", permissionFallback: "agent"` |
 
-Keep the user's authorization scope through failures. `skip` requires explicit selection; broader permission modes require user authorization.
+Keep the user's authorization scope through failures. Saved Preauthorize + Agent needs no repeated selection. `skip` requires explicit selection; do not rotate permission modes to retry configuration errors.
 
-Official Agent/Preauthorize tasks require the CLI's Request Review or Strict policy (Strict also reviews reads). The extension checks the CLI profile and reported ACP mode. The user can adjust conflicting settings or choose an absolute `--gemini-dir` review profile; `/agy new` starts a default session. ACP 1.5.30 ignores the root `--settings` override, and the profile's `agentMode` does not determine the live ACP mode.
+Official Agent/Preauthorize tasks require Request Review or Strict (which also reviews reads). The extension checks the selected CLI profile and live ACP mode; `default` mode and root `--settings` alone do not establish review enforcement.
+
+Use **Permission Settings → Set Up Isolated Strict Review** or `/agy permission setup-review` for explicit isolated setup. It checks configuration before enabling the profile, preserves existing Pi/AGY settings and authentication, and copies no credentials. Normal tasks never create, discover, switch or repair profiles automatically. `/agy permission check` checks compatibility without inference; `/agy permission profile <absolute directory>` selects an existing profile; `/agy permission inherit-review` restores inheritance while retaining profile files and history. Reviewed sessions bind to the effective profile and policy; correct incompatible live modes before using `/agy new`. Configuration checks and live permission interception are verified separately.
 
 Subagent review proceeds through configured Subagent → managed `pi-subagents` agent → Main → Human; Main review proceeds Main → Human. Each model context is fresh and tool-free. Unresolved or failed reviews advance; explicit rejection and cancellation stop escalation. Incomplete or ambiguous operations go to a human, or cancel without a UI. `/agy permission history` explains fallback decisions.
 

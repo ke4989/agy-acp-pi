@@ -119,7 +119,9 @@ Approval Agent 每层默认 **200 秒**，与思考等级无关。**Stage Timeou
 
 授权来自用户直接输入。原始目标在代理调整、简短续跑及同分支重载后保留；后续限制会撤销已有授权并使待处理决定失效。Agent、工具和委托文本只提供上下文，不新增权限。预授权逐条校验规则、规范化路径，精确匹配命令与工作目录；显式拒绝优先，任务结束清除活动授权。**Permission History** 和 **Whitelist** 展示解析、规划与审批诊断。会话审计摘要记录实际模型、调用次数及耗时，并省略文件正文，可关闭持久化。
 
-官方 CLI 的 Agent/Preauthorize 需要 **Request Review** 或 **Strict**（也审批读取操作）策略。扩展在提交任务前检查所选配置及实际 ACP 模式。绝对路径 `--gemini-dir` 可选择审批配置；ACP 1.5.30 忽略根命令 `--settings`。配置冲突时向用户提供调整指引，不自动扩大权限。预授权是内存中的 ACP 客户端策略，操作系统沙箱仍由官方 CLI 提供。
+官方 CLI 的 Agent/Preauthorize 需要 **Request Review** 或 **Strict**（也审批读取操作）策略。扩展在提交提示前检查所选配置及实际 ACP 模式；仅有 `default` 模式或根命令 `--settings` 无法确认已开启送审。已保存的权限选择无需重复确认，配置冲突时不轮换权限模式重试。预授权是内存中的 ACP 客户端策略，操作系统沙箱仍由官方 CLI 提供。
+
+普通 AGY 使用自动放行时，可选择 **Permission Settings → Set Up Isolated Strict Review**，或执行 `/agy permission setup-review`。这项显式操作创建独立 Strict 配置，经无推理检查后启用；原有 Pi/AGY 设置及认证不变，不复制凭据。`/agy permission check` 检查兼容性，`/agy permission profile <绝对目录>` 选择已有配置，`/agy permission inherit-review` 恢复继承并保留独立配置及历史。选择记录保存在 `agy-acp.json` 旁的 `agy-acp/review-selection.json`。普通任务只读取选择记录；审批会话按实际配置和策略绑定。配置检查与真实权限回调分别验证，自定义启动器仍使用自己的配置。
 
 ### 额度和显示
 

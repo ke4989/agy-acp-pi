@@ -2,6 +2,8 @@
 
 ## 0.1.2
 
+- Add explicit isolated Strict review setup and compatibility checks without editing existing global settings or copying credentials. Bind reviewed sessions to the selected profile and policy, keep saved permission choices, and use version-neutral configuration diagnostics.
+
 - Preserve direct-user authorization across continuation and branch reload; apply later restrictions and retire task grants. Parse real AGY command/write/edit requests, validate preauthorization rules independently, and improve redacted permission diagnostics without changing the review escalation order.
 - Check official CLI review policies and live ACP modes before and during Agent/Preauthorize work; report notification-time policy violations as task failures. Keep exact grants, explicit denials and cancellation boundaries.
 - Default task execution to unlimited; add per-call and persistent execution limits, pause explicit budgets during manual approval, and retain independent setup/reviewer/CLI deadlines. Report typed failures and current unrecovered tool failures with scoped process/timer cleanup.

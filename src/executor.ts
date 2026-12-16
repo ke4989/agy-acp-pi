@@ -1,7 +1,8 @@
 import { resolve } from "node:path";
+import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { runAcpTask } from "./acp-runner.ts";
-import { resolveAgentConfig } from "./config.ts";
+import { isOfficialAgy, resolveAgentConfig, type AgentConfig } from "./config.ts";
 import { RuntimeOwner, combineSignals } from "./runtime-owner.ts";
 import { SerialQueue } from "./serial-queue.ts";
 import { AGY_SESSION_ENTRY_TYPE, createSessionBinding, createSessionReset, resolveSessionBinding } from "./session-binding.ts";
@@ -12,7 +13,8 @@ import { PermissionManager } from "./permission-manager.ts";
 import { createInference } from "./reviewer.ts";
 import { createManagedInference } from "./managed-reviewer.ts";
 import { AUTHORIZATION_ENTRY, HumanAuthorization } from "./human-authorization.ts";
-import { assertAcpReviewMode, assertCliReviewPolicy } from "./cli-permission-policy.ts";
+import { assertAcpReviewMode, reviewConfigurationError, type ReviewSelection } from "./cli-permission-policy.ts";
+import { defaultReviewProfileDir, discardUnusedReviewProfile, provisionStrictReviewProfile, readReviewSelection, reviewedConfig, saveReviewSelection } from "./review-profile.ts";
 import { AcpAdapterError, AcpCancelledError, isCancellation, failureKind, type FailureKind } from "./errors.ts";
 import { TaskBudget } from "./task-budget.ts";
 import { normalizedText } from "./tool-renderer.ts";
@@ -42,6 +44,7 @@ export class AgyExecutor {
   readonly layout = new DisplayLayout();
   sessionOverrides: { proxyPort?: number; proxy?: string } = {};
   lastConfiguration?: Configuration;
+  lastReviewCheck?: string;
   session?: AcpSessionBinding;
   onSettingsChanged?: () => void;
   readonly authorization = new HumanAuthorization();
@@ -63,8 +66,8 @@ export class AgyExecutor {
     this.status = { state: "Idle", task: "", proxyPort: inheritedPort(this.childConfig()), mode: this.settings.permission?.mode ?? "default", fallback: this.settings.permission?.preauthorize?.fallback ?? "manual" };
     try {
       const { mode, fallback } = this.status;
-      const config = permissionLaunch(this.childConfig(), mode);
-      const key = executionKey(config, { model: this.settings.model, effort: this.settings.effort }, { mode, fallback, deny: this.settings.permission?.deny ?? [] });
+      const { config, profile } = this.launchConfig(this.childConfig(), mode, ctx.cwd, mode === "agent" || mode === "preauth");
+      const key = executionKey(config, { model: this.settings.model, effort: this.settings.effort }, { mode, fallback, deny: this.settings.permission?.deny ?? [], reviewProfile: profile });
       this.session = resolveSessionBinding(ctx.sessionManager.getBranch(), { cwd: ctx.cwd, agentKey: key });
     } catch { this.session = undefined; }
     this.paint();
@@ -86,6 +89,48 @@ export class AgyExecutor {
     const base = resolveAgentConfig(process.env, this.settings);
     const selection = proxyPort !== undefined || proxy !== undefined ? { proxyPort, proxy } : Object.keys(this.sessionOverrides).length ? this.sessionOverrides : this.settings;
     return withProxy(base, selection.proxyPort, selection.proxy);
+  }
+  private launchConfig(base: AgentConfig, mode: PermissionMode, cwd: string, requiresReview: boolean, selection?: ReviewSelection) {
+    const config = permissionLaunch(base, mode);
+    return requiresReview ? reviewedConfig(config, cwd, isOfficialAgy(config) ? selection ?? readReviewSelection(this.settingsPath) : { enabled: false }) : { config, profile: undefined };
+  }
+  reviewProfileStatus(): string {
+    try { const selection = readReviewSelection(this.settingsPath); return selection.enabled ? `${selection.managed ? "Isolated Strict" : "Selected profile"}: ${selection.profileDir}` : "Inherited CLI profile"; }
+    catch (error) { return redactText(error instanceof Error ? error.message : String(error)); }
+  }
+  async checkReviewProfile(ctx: ExtensionContext, selection?: ReviewSelection, signal?: AbortSignal): Promise<string> {
+    if (this.busy) throw reviewConfigurationError("Wait for the active AGY operation before checking review configuration.");
+    signal?.throwIfAborted();
+    const selected = selection ?? readReviewSelection(this.settingsPath);
+    const result = await this.execute({ task: "" }, ctx, signal, undefined, { inspectOnly: true, reviewCheck: true, reviewSelection: selected });
+    if (result.details.cancelled) throw new AcpCancelledError("AGY review check cancelled; selection unchanged.");
+    if (result.isError) throw new AcpAdapterError(result.content[0]?.text ?? "AGY review check failed", undefined, { kind: result.details.failureKind ?? "acp_configuration" });
+    const { profile } = this.launchConfig(this.childConfig(), "agent", ctx.cwd, true, selected);
+    this.lastReviewCheck = `Configuration checked: ${profile?.policy ?? "custom launcher"} · ${profile?.profileDir ?? "custom configuration"}. No model prompt was sent; live permission interception was not tested.`;
+    return this.lastReviewCheck;
+  }
+  async configureReviewProfile(ctx: ExtensionContext, action: "setup" | "select" | "inherit", profileDir?: string, signal?: AbortSignal): Promise<string> {
+    if (this.busy) throw reviewConfigurationError("Wait for the active AGY operation before changing review configuration.");
+    signal?.throwIfAborted();
+    if (action === "inherit") {
+      saveReviewSelection(this.settingsPath, { enabled: false }); this.lastReviewCheck = undefined; this.refresh(ctx);
+      return "Restored the inherited CLI profile. Isolated profile files and AGY history were preserved.";
+    }
+    if (!isOfficialAgy(this.childConfig())) throw reviewConfigurationError("Isolated review setup supports the official AGY CLI only; custom launchers were not changed.");
+    const created = action === "setup" && !existsSync(defaultReviewProfileDir(this.settingsPath));
+    const selection: ReviewSelection = action === "setup" ? provisionStrictReviewProfile(this.settingsPath) : { enabled: true, profileDir, managed: false };
+    let message: string;
+    try { message = await this.checkReviewProfile(ctx, selection, signal); signal?.throwIfAborted(); }
+    catch (error) {
+      if (created) {
+        try { discardUnusedReviewProfile(selection.profileDir!); }
+        catch (cleanupError) { throw new AcpAdapterError(`${error instanceof Error ? error.message : String(error)}; unused review profile cleanup failed: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`, undefined, { kind: failureKind(error, "acp_configuration"), cause: error }); }
+      }
+      throw error;
+    }
+    saveReviewSelection(this.settingsPath, selection);
+    if (!this.busy) this.refresh(ctx);
+    return `Review profile selected: ${selection.profileDir}\n${message}`;
   }
   reset(): void { this.#generation++; this.session = undefined; this.pi.appendEntry(AGY_SESSION_ENTRY_TYPE, createSessionReset()); }
   cancel(): Promise<void> { return this.owner.cancel(); }
@@ -118,7 +163,7 @@ export class AgyExecutor {
     const ctx = this.#ctx; if (!ctx?.hasUI || this.owner.stopped) return;
     this.layout.paint(ctx, this.settings.ui ?? {}, visibleTasks(this.tasks, this.settings.ui ?? {}).length > 0, () => this.statusText(), (width, maxRows) => taskLines(this.tasks, this.settings.ui ?? {}, width, ctx.ui.theme, maxRows));
   }
-  async execute(params: DelegateParams, ctx: ExtensionContext, piSignal?: AbortSignal, onUpdate?: (result: PartialToolResult) => void, control: { inspectOnly?: boolean; bind?: boolean; manualAuthorization?: string; serverDefaults?: boolean; userSelectedMode?: boolean } = {}): Promise<DelegateResult> {
+  async execute(params: DelegateParams, ctx: ExtensionContext, piSignal?: AbortSignal, onUpdate?: (result: PartialToolResult) => void, control: { inspectOnly?: boolean; bind?: boolean; manualAuthorization?: string; serverDefaults?: boolean; userSelectedMode?: boolean; reviewCheck?: boolean; reviewSelection?: ReviewSelection } = {}): Promise<DelegateResult> {
     if (!control.inspectOnly && !params.task.trim()) throw new Error("AGY task must not be blank");
     const timeoutOverride = params.timeoutMs === undefined ? undefined : taskTimeoutMs(params.timeoutMs);
     // manualAuthorization is supplied only by the user-entered command/panel, never tool task text.
@@ -138,9 +183,8 @@ export class AgyExecutor {
       if (params.permissionFallback === "agent" && fallback !== this.settings.permission?.preauthorize?.fallback && !control.userSelectedMode && !explicitModeAllowed("agent", humanAuthorization)) throw new Error("Agent permission fallback requires explicit user authorization");
       const child = this.childConfig(params.proxyPort, params.proxy);
       const proxyPort = inheritedPort(child);
-      const config = permissionLaunch(child, mode);
-      const requiresReview = !control.inspectOnly && (mode === "agent" || mode === "preauth");
-      if (requiresReview) assertCliReviewPolicy(config, ctx.cwd);
+      const requiresReview = Boolean(control.reviewCheck || (mode === "agent" || mode === "preauth") && (!control.inspectOnly || control.bind));
+      const { config, profile } = this.launchConfig(child, control.reviewCheck ? "agent" : mode, ctx.cwd, requiresReview, control.reviewSelection);
       const startedAt = Date.now();
       const taskTimeout = timeoutOverride ?? this.settings.timeoutMs ?? DEFAULT_TASK_TIMEOUT_MS;
       this.status = { state: "Connecting", task: params.task, startedAt, timeoutMs: taskTimeout, proxyPort, mode, fallback };
@@ -181,7 +225,7 @@ export class AgyExecutor {
           if (mode === "preauth" && this.settings.permission?.audit?.enabled !== false) this.pi.appendEntry("agy-acp/permission-plan", { time: new Date().toISOString(), mode, fallback, rules: manager.rules.length, invalidRules: manager.planIssues, error: manager.planError, reviewer, inference: manager.options.infer.lastRun, authorizationMessages: manager.authorization().messageCount });
         }
         // Planning diagnostics stay in Permission History/Whitelist; ordinary fallback does not spam notifications.
-        const key = executionKey(config, parsed, { mode, fallback, deny: this.settings.permission?.deny ?? [] });
+        const key = executionKey(config, parsed, { mode, fallback, deny: this.settings.permission?.deny ?? [], reviewProfile: profile });
         if (params.newSession && shouldBind) this.reset();
         const binding = shouldBind ? resolveSessionBinding(ctx.sessionManager.getBranch(), { cwd: ctx.cwd, agentKey: key }) : undefined;
         this.session = binding;
@@ -192,11 +236,12 @@ export class AgyExecutor {
         const result = await runAcpTask({ task, cwd: ctx.cwd, config, signal, model: parsed.model, effort: parsed.effort, inspectOnly: control.inspectOnly, sessionId: binding?.sessionId,
           onSpawn: child => call?.spawned(child.pid),
           isCurrent: current, onState: setState, onActivity: activity,
-          onConfigured: configuration => { if (requiresReview) assertAcpReviewMode(config, configuration.options); if (current()) { configured = configuration; if (record) record.configuration = configuration; this.lastConfiguration = configuration; this.status.configuration = configuration; this.paint(); } },
+          onConfigured: configuration => { if (requiresReview) assertAcpReviewMode(config, configuration.options, control.reviewCheck); if (current()) { configured = configuration; if (record) record.configuration = configuration; this.lastConfiguration = configuration; this.status.configuration = configuration; this.paint(); } },
           onSessionEstablished: session => { sessionInfo = { state: binding ? "resumed" : "new", id: session.sessionId, resumable: session.resumable, bound: shouldBind && session.resumable && generation === this.#generation && current(), child: "closed" }; if (shouldBind && session.resumable && current() && generation === this.#generation) { this.session = createSessionBinding(session.sessionId, resolve(ctx.cwd), key); if (!binding) this.pi.appendEntry(AGY_SESSION_ENTRY_TYPE, this.session); } },
           onUpdate: partial => { if (current()) onUpdate?.({ ...partial, details: { ...partial.details, ...(configured ? { configuration: configured } : {}), durationMs: Date.now() - startedAt, timeoutMs: taskTimeout, ...runtime() } }); },
-          requestPermission: request => manager.request(request),
+          requestPermission: async request => control.inspectOnly ? { outcome: { outcome: "cancelled" } } : manager.request(request),
         });
+        signal.throwIfAborted();
         this.status.state = control.inspectOnly ? "Idle" : "Completed";
         return { content: [{ type: "text", text: result.text }], details: { ...result.details, session: sessionInfo, durationMs: Date.now() - startedAt, timeoutMs: taskTimeout, ...runtime() } };
       } catch (error) {
@@ -212,6 +257,7 @@ export class AgyExecutor {
     return control.inspectOnly ? result : reportResult(result);
     } catch (error) {
       if (record && !finishedTask(record)) { record.state = isCancellation(error) || piSignal?.aborted ? "Cancelled" : "Failed"; record.finishedAt = Date.now(); record.durationMs = record.startedAt ? Date.now() - record.startedAt : 0; record.failureKind = failureKind(error, "acp_configuration"); record.error = redactText(error instanceof Error ? error.message : String(error)); }
+      if (!this.tasks.some(task => task !== record && task.startedAt && !finishedTask(task))) this.status = { state: isCancellation(error) || piSignal?.aborted ? "Cancelled" : "Failed", task: params.task, proxyPort: this.status.proxyPort, mode: this.settings.permission?.mode ?? "default", fallback: this.settings.permission?.preauthorize?.fallback ?? "manual", error: redactText(error instanceof Error ? error.message : String(error)), failureKind: failureKind(error, "acp_configuration"), durationMs: record?.durationMs ?? 0 };
       throw error;
     } finally {
       let recent = 0;
