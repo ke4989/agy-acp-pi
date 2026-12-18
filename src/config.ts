@@ -56,6 +56,9 @@ export function resolveAgentConfig(env: NodeJS.ProcessEnv = process.env, setting
   return { label: label || "AGY", command: findAgentCommand(env), args: ["acp"], env: childEnv ?? {}, source: "agy-default" };
 }
 export function isOfficialAgy(config: AgentConfig): boolean { return config.source === "agy-default" || /^agy(?:\.exe|\.cmd|\.bat)?$/i.test(basename(config.command)); }
+export function agentEnvironment(config: AgentConfig): NodeJS.ProcessEnv {
+  return { ...process.env, ...config.env, ...(isOfficialAgy(config) ? { AGY_CLI_DISABLE_AUTO_UPDATE: "true" } : {}) };
+}
 export function formatConfigStatus(config: AgentConfig): string {
   return "AGY agent (" + config.source + "): " + [config.command, ...config.args].join(" ");
 }

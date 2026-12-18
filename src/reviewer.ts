@@ -29,10 +29,10 @@ export function createInference(ctx: ExtensionContext, settings: ReviewerSetting
     const requestedTokens = settings.maxTokens ?? Math.max(minimumTokens ?? 0, reviewerTokens(settings));
     const diagnostics: InferenceDiagnostics = { timeoutMs: reviewerTimeout(settings), maxTokens: requestedTokens, thinking: settings.thinkingLevel ?? "low", calls: 0, durationMs: 0 };
     infer.lastRun = diagnostics;
-    if (settings.type === "subagent" && Boolean(settings.provider) !== Boolean(settings.model)) throw new Error("Reviewer provider and model must be configured together");
-    if (settings.type === "subagent" && !(settings.provider && settings.model)) throw new Error("Subagent reviewer requires a configured provider/model; select them in Approval Agent or use Main review");
+    if (settings.type === "subagent" && Boolean(settings.provider) !== Boolean(settings.model)) throw new Error("Choose the Approval Agent provider and model together.");
+    if (settings.type === "subagent" && !(settings.provider && settings.model)) throw new Error("Subagent review needs a provider and model. Choose them in Approval Agent, or use Main review.");
     const model = settings.type === "main" ? ctx.model : ctx.modelRegistry.find(settings.provider!, settings.model!);
-    if (!model) throw new Error("Permission reviewer model is not available; configure an installed provider/model");
+    if (!model) throw new Error("The Approval Agent model is not available. Choose an installed provider and model in /agy > Permission Settings > Approval Agent.");
     diagnostics.model = `${model.provider}/${model.id}`;
     // Pi maps provider-specific options; respect a declared model output ceiling before requesting.
     if (model.maxTokens > 0) diagnostics.maxTokens = Math.min(requestedTokens, model.maxTokens);
@@ -50,7 +50,7 @@ export function createInference(ctx: ExtensionContext, settings: ReviewerSetting
           const stream = ctx.modelRegistry.streamSimple(model, { systemPrompt: system, messages: [{ role: "user", content, timestamp: Date.now() }], tools: [] }, { signal: combined, reasoning: settings.thinkingLevel === "off" ? undefined : settings.thinkingLevel ?? "low", maxTokens: diagnostics.maxTokens });
           const aborted = new Promise<never>((_, reject) => { onAbort = () => reject(combined.reason ?? new Error("Reviewer cancelled")); combined.addEventListener("abort", onAbort, { once: true }); if (combined.aborted) onAbort(); });
           const response = await Promise.race([stream.result(), aborted]);
-          if (response.stopReason === "error" || response.stopReason === "aborted" || response.content.some(block => block.type === "toolCall")) throw new Error(response.errorMessage ?? "Reviewer did not return a decision");
+          if (response.stopReason === "error" || response.stopReason === "aborted" || response.content.some(block => block.type === "toolCall")) throw new Error(response.errorMessage ?? "The Approval Agent did not return a decision.");
           if (response.stopReason === "length") {
             outputTruncated = true;
             throw new Error(`Reviewer output token limit reached (requested ${requestedTokens}, model-capped request ${diagnostics.maxTokens}${model.maxTokens > 0 ? `, model ceiling ${model.maxTokens}` : ""}). Increase Approval Agent output tokens or select a model with a larger output limit`);
@@ -71,8 +71,8 @@ export function createInference(ctx: ExtensionContext, settings: ReviewerSetting
 }
 export async function review(infer: JsonInference, input: unknown, signal: AbortSignal): Promise<ApprovalDecision> {
   const data = await infer(POLICY, input, signal);
-  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("Invalid reviewer JSON");
+  if (!data || typeof data !== "object" || Array.isArray(data)) throw new Error("The Approval Agent did not return a valid decision");
   const result = data as Record<string, unknown>;
-  if (!["allow_once", "allow_always", "reject_once", "reject_always", "ask_user"].includes(String(result.decision)) || typeof result.reason !== "string" || !result.reason.trim() || typeof result.requiresHuman !== "boolean") throw new Error("Invalid permission decision");
+  if (!["allow_once", "allow_always", "reject_once", "reject_always", "ask_user"].includes(String(result.decision)) || typeof result.reason !== "string" || !result.reason.trim() || typeof result.requiresHuman !== "boolean") throw new Error("The Approval Agent returned an invalid decision");
   return { decision: result.decision as ApprovalDecision["decision"], reason: result.reason.slice(0, 600), requiresHuman: result.requiresHuman };
 }

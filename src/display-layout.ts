@@ -1,6 +1,6 @@
 import { CustomEditor, type ExtensionContext, type ExtensionUIContext } from "@earendil-works/pi-coding-agent";
 import { truncateToWidth, type TUI } from "@earendil-works/pi-tui";
-import type { UiPreferences } from "./settings.ts";
+import { DEFAULT_STATUS_PLACEMENT, DEFAULT_TASK_PLACEMENT, type UiPreferences } from "./settings.ts";
 type EditorFactory = NonNullable<ReturnType<ExtensionUIContext["getEditorComponent"]>>;
 
 /** Native editor composition gives a stable slot after all ordinary above-editor widgets. */
@@ -24,18 +24,19 @@ export class DisplayLayout {
     if (!ctx.hasUI) return;
     if (this.#ui && this.#ui !== ctx.ui) this.dispose();
     this.#ui = ctx.ui; this.#status = status; this.#tasks = tasks;
-    this.#aboveStatus = preferences.statusPlacement === "aboveEditor";
-    this.#aboveTasks = preferences.widget !== false && hasTasks && preferences.taskPlacement === "aboveEditor";
+    const taskPlacement = preferences.taskPlacement ?? DEFAULT_TASK_PLACEMENT;
+    this.#aboveStatus = (preferences.statusPlacement ?? DEFAULT_STATUS_PLACEMENT) === "aboveEditor";
+    this.#aboveTasks = preferences.widget !== false && hasTasks && taskPlacement === "aboveEditor";
     const footer = this.#aboveStatus ? undefined : truncateToWidth(status(), Math.max(1, process.stdout.columns ?? 120));
     if (!this.#footerSet || footer !== this.#footer) { ctx.ui.setStatus("agy-acp/status", footer); this.#footer = footer; this.#footerSet = true; }
     if (ctx.mode === "tui") {
       this.#widget(ctx.ui, "agy-acp/status-above");
-      if (this.#aboveStatus || preferences.widget !== false && preferences.taskPlacement === "aboveEditor") this.#mountEditor(ctx.ui);
+      if (this.#aboveStatus || preferences.widget !== false && taskPlacement === "aboveEditor") this.#mountEditor(ctx.ui);
       else this.#unmountEditor();
       this.#widget(ctx.ui, "agy-acp/task", preferences.widget !== false && hasTasks && !this.#aboveTasks ? "belowEditor" : undefined);
     } else {
       this.#widget(ctx.ui, "agy-acp/status-above", this.#aboveStatus ? "aboveEditor" : undefined);
-      this.#widget(ctx.ui, "agy-acp/task", preferences.widget !== false && hasTasks ? preferences.taskPlacement ?? "belowEditor" : undefined);
+      this.#widget(ctx.ui, "agy-acp/task", preferences.widget !== false && hasTasks ? taskPlacement : undefined);
     }
     this.#tui?.requestRender();
     for (const widget of this.#widgets.values()) widget.tui?.requestRender();

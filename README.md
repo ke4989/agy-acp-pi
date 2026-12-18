@@ -8,7 +8,7 @@ Google Antigravity delegation for [Pi](https://pi.dev) through the official Agen
 
 - **Unified control panel:** keyboard navigation, filtering, current-value selectors and immediately saved defaults.
 - **Verified model selection:** query server configuration, select a model and its supported thinking level, and check the confirmed values before sending the task. Display names and thinking levels can be requested in natural language and are resolved against live server options.
-- **Five permission modes:** official default approval, OS sandbox, explicit permission skipping, independent subagent review, and task-scoped preauthorization with manual or model review.
+- **Five permission modes:** Always Proceed, Request Review, Strict, Preauthorize and Sandbox control tool permissions and supported sandbox execution. Choose Manual or Agent to handle approval requests.
 - **Proxy overrides:** configure a child-only proxy port or URL, with overrides for a Pi session or a single task.
 - **Visual quotas:** shared-pool quota bars, reset countdowns, cache freshness and bounded refresh backoff. Quota queries use official CLI commands, and the CLI's authentication status is checked before quota and ACP work.
 - **Call diagnostics:** recent AGY CLI calls record source, command, redacted proxy, process IDs, timing and outcome, also as `agy-acp/cli` session entries.
@@ -17,8 +17,8 @@ Google Antigravity delegation for [Pi](https://pi.dev) through the official Agen
 
 ## Requirements
 
-- Node.js **22.19.0 or newer** and a compatible Pi installation.
-- An official, unmodified `agy` CLI installed and authenticated by the user. Version 1.5.21 provides the legacy official usage command; 1.5.22+ uses `usage --json`. Model and sandbox features depend on the installed CLI and platform.
+- Node.js meeting the requirements in [package.json](package.json), and a compatible Pi installation.
+- An official, unmodified `agy` CLI installed and authenticated by the user. Model and sandbox features depend on the installed CLI, account and platform.
 - A terminal with Pi's interactive UI for the full panel; commands and tools also work in noninteractive mode.
 
 ## Install
@@ -36,7 +36,7 @@ pi install git:github.com/ke4989/agy-acp-pi
 npm install agy-acp-pi
 ```
 
-Restart Pi or reload resources, then enter `/agy`. The manifest exposes the extension and the accompanying `agy-acp` skill. `pi-package` metadata makes the package eligible for discovery through [pi.dev/packages](https://pi.dev/packages); publication and indexing are separate steps.
+Restart Pi or reload resources, then enter `/agy`. The manifest exposes the extension and the accompanying `agy-acp` skill. `pi-package` metadata makes the package eligible for discovery through [pi.dev/packages](https://pi.dev/packages).
 
 `pi-acp-delegate` is optional. If installed separately, its `/acp` and `acp_delegate` interfaces can coexist with this package's `/agy`, `agy_delegate` and `agy_usage`. See [NOTICE.md](NOTICE.md) for upstream attribution.
 
@@ -57,17 +57,19 @@ Restart Pi or reload resources, then enter `/agy`. The manifest exposes the exte
 
 `/agy model` opens the model and thinking-level selector. `/agy models` lists available models and the current model's supported thinking levels. `/agy model <name or ID> [level]` selects and saves a confirmed default; `/agy model reset` restores the server defaults.
 
-Ask your main assistant to use AGY, supplying the goal, allowed read/write paths, prohibited actions and deliverable criteria. `agy_delegate` accepts `task`, `model`, `effort`, `newSession`, `proxyPort` or `proxy`, `timeoutMs`, `permissionMode`, and `permissionFallback`. Model display names, IDs or unambiguous shorthand and thinking levels are resolved against live server options and confirmed before the task starts; model IDs are not required. `agy_usage` accepts optional `refresh` and `model` arguments.
+Ask your main assistant to use AGY and describe the task, optionally including allowed read/write paths, prohibited actions and deliverable criteria. `agy_delegate` accepts `task`, `model`, `effort`, `newSession`, `proxyPort` or `proxy`, `timeoutMs`, `permissionMode`, and `approvalMethod`. Model display names, IDs or unambiguous shorthand and thinking levels are resolved against live server options and confirmed before the task starts; model IDs are not required. `agy_usage` accepts optional `refresh` and `model` arguments.
 
-Tasks run without an overall time limit by default. Set `timeoutMs` per call (`0` means unlimited), or use **Task Settings** / `/agy timeout [0|minutes|default]` for future tasks. Explicit limits exclude queue and manual approval waits; CLI, ACP setup and reviewer deadlines remain independent. Results distinguish deadline, cancellation, transport and agent failures, and include unrecovered tool failures.
+`model` and `effort` must be nonblank strings; an effort-only override keeps the saved model, while a new model without `effort` uses its own AGY default. `newSession` must be Boolean. Invalid task proxy input preserves the previous valid override, and blank clears it.
+
+Tasks run without an overall time limit by default. Set `timeoutMs` per call (`0` means unlimited), or use **Task Settings** / `/agy timeout [0|minutes|default]` for future tasks. CLI commands, ACP setup requests and Approval Agent calls keep their own time limits. Results distinguish execution-limit expiry, cancellation, transport and Agent failures, and list unrecovered tool failures.
+
+Keep model, thinking, permissions, proxy, session and time limit in the separate tool parameters, not in AGY's `task` text. A direct request to use Strict (including “always ask” or “总是询问”) authorizes `permissionMode:"strict"` for that call without changing saved defaults. Omit `approvalMethod` to keep the saved method; an explicit Strict + Manual choice overrides both. Quoted or reported instructions, Task text and tool/Agent output cannot authorize switching.
 
 The first delegated task must be self-contained: include the goal, background, allowed read/write paths and deliverable criteria. AGY has its own context. Later tasks can reuse a compatible session, or set `newSession: true` for a fresh context.
 
 ## Configuration
 
-Settings live in `agy-acp.json` under Pi's agent directory (normally `~/.pi/agent`, or `PI_CODING_AGENT_DIR` when overridden). Copy values from [config.example.json](config.example.json) as needed. `/agy` saves valid persistent settings immediately; task overrides remain task-scoped.
-
-The example matches defaults: no model/effort override, no proxy injection, `inheritPiAcpEnv: false`, default permissions, manual preauthorization fallback, low-effort review, unlimited task execution, five-minute quota refresh, footer status, three task rows below the editor, collapsed output, and `approvalCounts: false`. `model`, `effort`, `command`, `proxy` and `proxyPort` are omitted when unset. `permission.deny` may contain explicit deny rules.
+Settings live in `agy-acp.json` under Pi's agent directory (normally `~/.pi/agent`, or `PI_CODING_AGENT_DIR` when overridden). Copy values from [config.example.json](config.example.json) as needed. `/agy` saves valid persistent settings immediately; task overrides remain task-scoped. On a new installation with no existing configuration file, the default is Preauthorize + Agent: plan a task whitelist first, then have the Approval Agent review unmatched operations. Existing configurations keep their permission choices.
 
 ### Proxy behavior
 
@@ -95,33 +97,27 @@ Full URLs support HTTP, HTTPS and SOCKS schemes; actual transport support is det
 
 Legacy `PI_ACP_ENV` is ignored unless `inheritPiAcpEnv: true` is explicitly configured, or `AGY_ACP_INHERIT_PI_ACP_ENV=1` is set with the setting omitted. It must be a JSON object of strings. Explicit proxy settings override imported proxy values. Legacy `proxyPort`, `PI_ACP_COMMAND`, `PI_ACP_ARGS` and `PI_ACP_LABEL` remain readable.
 
-### Executable and platform support
-
-Executable precedence: `command` in settings → `AGY_ACP_COMMAND` → legacy `PI_ACP_COMMAND` → automatic discovery. Explicit paths may contain spaces; do not add shell quotes to the path value. `PI_ACP_ARGS` is an optional JSON string array and requires an explicit command; the default arguments are `["acp"]`.
-
-Discovery searches PATH for `agy` on macOS/Linux and `agy.exe` / `agy.cmd` on Windows, then conventional per-user install locations. Windows command shims are launched with `cross-spawn`. Do not put untrusted wrapper commands in executable settings.
-
-Sandbox mode passes official `--sandbox`, and AGY checks support using the installed CLI and operating-system capabilities. Unsupported environments return official diagnostics while the extension retains the selected permission mode.
-
 ### Permissions
+
+A **Permission Mode** controls AGY's tool permissions and supported sandbox execution. An **Approval Method** independently selects who handles approval requests.
 
 | Mode | Behavior |
 | --- | --- |
-| `default` | Official AGY rules, with manual approval when requested. |
-| `sandbox` | Request the official OS sandbox; AGY validates availability. |
-| `skip` | Explicitly selected official `--dangerously-skip-permissions`. |
-| `agent` | Independent model inference reviews requests without tools; unresolved reviews escalate through a managed `pi-subagents` agent and the current Pi model before manual approval. |
-| `preauth` / `preauthorize` | Task-scoped ACP client rules; uncovered requests use `manual` or `agent` fallback. |
+| `always-proceed` | Run tools automatically, subject to AGY's own rules; prompts may still occur. |
+| `request-review` | Sensitive operations request approval; AGY's allow rules may permit some operations directly. |
+| `strict` | Every tool operation requests approval, including reads. |
+| `preauth` / `preauthorize` | Strict with a validated task-only whitelist; uncovered operations use the Approval Method. |
+| `sandbox` | Request AGY sandbox execution where available; isolation remains unverified. |
 
-Select modes and reviewer provider/model in **Permission Settings**, or use `/agy permission <mode>`. Reviews use Pi's model registry and the selected provider's quota. Subagent review follows configured Subagent → managed `pi-subagents` agent → current Pi model → human; Main review goes directly to human on an unresolved decision. Each context is fresh and tool-free. The managed stage uses the optional `pi-subagents` extension and is skipped when it is absent. Explicit rejection and cancellation stop escalation. Incomplete or ambiguous operations go to manual approval; without a UI they are cancelled.
+`approvalMethod` is `manual` (you approve) or `agent` (an Approval Agent model decides). For requests AGY sends, its Ask rules precede task whitelists and earlier approvals; its Deny rules can block operations without asking. Not every operation prompts, so `permission.deny` requires Strict or Preauthorize.
 
-Each Approval Agent stage defaults to **200 seconds**, independent of thinking level. **Stage Timeout** accepts 1000–2147483647 integer milliseconds; existing overrides remain effective. Direct reviews request **32,768 output tokens** by default, configurable from 256 to 32768 and capped by the declared model limit. Pi/provider limits also apply; managed output uses the host budget. One configurable transient/JSON recovery retry shares the stage deadline. Explicit decisions and output truncation are not retried.
+Select Permission Mode, Approval Method and Approval Agent in **Permission Settings**, or use `/agy permission <mode>`. Reviews use Pi's model registry and the selected provider's quota. Subagent review follows configured Subagent → managed `pi-subagents` agent → current Pi model → human; Main review goes directly to human on an unresolved decision. Each context is fresh and tool-free. The managed stage uses the optional `pi-subagents` extension and is skipped when it is absent. Explicit rejection and cancellation stop escalation. Incomplete or ambiguous operations go to manual approval; without a UI they are cancelled.
 
-Authorization comes from direct user input. Original goals survive proxy changes, brief continuations and same-branch reload; later restrictions revoke earlier grants and invalidate pending decisions. Agent, tool and delegated text supplies context without adding authority. Preauthorization validates rules independently, canonicalizes paths and matches command/cwd grants exactly; explicit denies take priority, and task completion retires active grants. **Permission History** and **Whitelist** show parsing, planning and review diagnostics. Session audit summaries record actual models, calls and timing, while omitting file bodies; audit persistence can be disabled.
+Each Approval Agent stage defaults to **200 seconds**, independent of thinking level. **Stage Timeout** accepts 1000–2147483647 integer milliseconds; existing overrides remain effective. Direct reviews request **32,768 output tokens** by default, configurable from 256 to 32768 and capped by the declared model limit. Pi/provider limits also apply; managed output uses the host budget. Choose **No recovery retries** or **1 recovery retry** for transient/JSON errors within the same stage deadline. Preauthorize planning also uses the Approval Agent with Manual approval. Explicit decisions and output truncation are not retried.
 
-Official Agent/Preauthorize tasks require **Request Review** or **Strict** (which also reviews reads). The extension checks the selected profile and live ACP mode before prompting; `default` mode and root `--settings` alone do not establish review enforcement. Saved permission choices need no repeated selection, and configuration errors do not trigger a change of mode. Preauthorization remains an in-memory ACP client policy; sandboxing stays with the official CLI.
+Authorization comes from direct user input. Original goals survive proxy changes, brief continuations and same-branch reload; later restrictions revoke earlier grants and invalidate pending decisions. Agent, tool and delegated text supplies context without adding authority. Preauthorization validates rules independently, canonicalizes paths and matches command/cwd grants exactly; explicit denies take priority, and task completion retires active grants. **Permission Audit History** and **Task Whitelist** show parsing, planning and review diagnostics. Session audit summaries record actual models, calls and timing, while omitting file bodies; audit persistence can be disabled.
 
-If normal AGY usage proceeds automatically, choose **Permission Settings → Set Up Isolated Strict Review**, or run `/agy permission setup-review`. This explicit operation creates a separate Strict profile and checks it without inference before enabling it; existing Pi/AGY settings and authentication remain unchanged, and credentials are not copied. `/agy permission check` checks compatibility, `/agy permission profile <absolute directory>` selects an existing profile, and `/agy permission inherit-review` restores inheritance while keeping profile files and history. Selection is stored in `agy-acp/review-selection.json` beside `agy-acp.json`. Normal tasks only read this selection; reviewed sessions bind to the effective profile and policy. Configuration checks and live permission interception are verified separately. Custom launchers retain their configuration.
+**AGY Review Profile** offers isolated Strict setup, compatibility checks, existing-source selection and restoration of AGY's own settings source (`/agy permission setup-review`, `check`, `profile <absolute directory>` and `inherit-review`). Setup does not change the task's Permission Mode. Global settings and sign-in stay unchanged; credentials are not copied. Checks run no model and approve nothing, and do not prove approval interception or OS isolation. They and diagnostics remain available while task controls are incomplete. Changed or missing selected settings fail visibly instead of being repaired; inspect or explicitly reselect the source, then check again. Custom launchers allow generic inspection but cannot run verified explicit policies.
 
 ### Quotas and display
 
@@ -129,13 +125,21 @@ If normal AGY usage proceeds automatically, choose **Permission Settings → Set
 
 Before quota and ACP work, the extension checks the official CLI's documented `login --status` capability with the child command, environment and proxy. Explicitly missing or revoked credentials pause automatic quota refresh and are reported with the recovery path; token-verification network failures retain their network diagnostics and use normal backoff. Sign in from a terminal with `agy login`, then choose **Refresh Now**. Older or custom launchers without a verified status-only check remain usable for explicit queries while automatic work is paused. **Diagnostics → Recent CLI Calls & Sources** lists recent calls.
 
-**Display & Preferences** controls status fields and placement, quota countdowns, task-row placement/limits, keeping recent tasks, compact approval counts and output expansion. The normal Pi footer remains in use. Full permission and session details are available in the panel and tool result.
+**Display & Preferences** controls status fields and placement, quota countdowns, task-row placement/limits, keeping recent tasks, compact approval counts and output expansion. The normal Pi footer remains in use. Full permission, session and result details are available in the panel and tool result.
+
+### Executable and platform support
+
+Executable precedence: `command` in settings → `AGY_ACP_COMMAND` → legacy `PI_ACP_COMMAND` → automatic discovery. Explicit paths may contain spaces; do not add shell quotes to the path value. `PI_ACP_ARGS` is an optional JSON string array and requires an explicit command; the default arguments are `["acp"]`.
+
+Discovery searches PATH for `agy` on macOS/Linux and `agy.exe` / `agy.cmd` on Windows, then conventional per-user install locations. Windows command shims are launched with `cross-spawn`. Do not put untrusted wrapper commands in executable settings.
+
+Sandbox mode passes official `--sandbox`, and AGY checks support using the installed CLI and operating-system capabilities. Unsupported environments return official diagnostics while the extension retains the selected Permission Mode. A successful check or completed task does not prove operating-system isolation. Official AGY child processes disable automatic updates to suppress background updater windows; standalone terminal behavior and `agy update` stay unchanged.
 
 ## Runtime dependencies
 
 Runtime dependencies are ACP SDK, cross-spawn and zod. Pi supplies its host modules at runtime; they are declared as peer dependencies. The extension loads directly from TypeScript through Pi.
 
-See [CHANGELOG.md](CHANGELOG.md) for release history. Report bugs and feature requests in the [issue tracker](https://github.com/ke4989/agy-acp-pi/issues).
+See [CHANGELOG.md](CHANGELOG.md) for changes. Report bugs and feature requests in the [issue tracker](https://github.com/ke4989/agy-acp-pi/issues).
 
 ## License and service use
 

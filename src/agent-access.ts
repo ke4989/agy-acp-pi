@@ -14,7 +14,7 @@ export class AuthenticationRequiredError extends AcpAdapterError {
 export class AuthenticationCheckUnavailableError extends Error {}
 const unsupportedAuthCheck = /unknown (?:command|subcommand|flag|option|argument)|unrecognized|no such (?:command|flag|option|argument)|invalid choice|flag provided but not defined|not recognized/i;
 function unavailable(background: boolean): false {
-  if (background) throw new AuthenticationCheckUnavailableError("Automatic quota requests are paused: this CLI has no verified login --status check. Use an explicit refresh or upgrade AGY; custom launchers must handle authentication themselves.");
+  if (background) throw new AuthenticationCheckUnavailableError("Automatic quota refresh is paused because this AGY CLI has no usable login --status check. Refresh Now still works. Upgrade AGY, or sign in through your custom launcher yourself.");
   return false;
 }
 export function authenticationFailure(error: unknown): boolean {
@@ -47,7 +47,7 @@ export class AgentAccess {
   }
   failed(config: AgentConfig, error: unknown): void {
     if (!authenticationFailure(error)) return;
-    const message = "AGY authentication required. Run agy login in a terminal, then use Refresh Now or agy_usage with refresh:true. Automatic quota requests are paused.";
+    const message = "AGY sign-in is required. Run agy login in a terminal, then choose Refresh Now or call agy_usage with refresh:true. Automatic quota refresh is paused.";
     this.#blocked.set(executionKey(config, {}), message);
     this.onAuthenticationRequired?.(message);
   }

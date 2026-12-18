@@ -14,5 +14,5 @@ export function assertTaskOutcome(text: string, stopReason: string, events: read
   if (stopReason !== "end_turn") throw new AcpAdapterError(`AGY stopped with ${stopReason}; task completion is unconfirmed. ${text.slice(0, 500)}`);
   const errorEvent = events.find(event => event.kind === "error" || event.kind === "error_message");
   if (errorEvent) throw new AcpAdapterError("AGY reported an error event; task completion is unconfirmed. " + (errorEvent.text ?? ""), undefined, { kind: errorEvent.toolCallId ? "tool_error" : "agent_error" });
-  if (!text.trim() || text === "ACP agent completed without a text response.") throw new AcpAdapterError("AGY returned no final text; task completion is unconfirmed.");
+  if (!text.trim() || text === "AGY finished without a text reply.") throw new AcpAdapterError("AGY returned no final text; task completion is unconfirmed.");
 }

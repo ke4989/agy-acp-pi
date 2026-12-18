@@ -23,7 +23,7 @@ export function selector(options: ConfigOption[], kind: "model" | "effort"): Con
 }
 export function available(options: ConfigOption[], kind: "model" | "effort"): string {
   const item = selector(options, kind);
-  return item ? values(item).map(option => `${option.name} [${option.value}]`).join(", ") || "(no selectable values)" : "(server did not expose a selector)";
+  return item ? values(item).map(option => `${option.name} [${option.value}]`).join(", ") || "(no selectable values)" : "(AGY did not offer this option)";
 }
 export function containsWords(value: string, query: string): boolean {
   const remaining = normalize(value).split(" ");
@@ -46,7 +46,7 @@ export function matchValue(option: ConfigOption, requested: string): SelectOptio
     const primary = found.filter(item => containsWords(item.name.replace(/\([^)]*\)/g, ""), requested));
     if (primary.length === 1) found = primary;
   }
-  if (found.length !== 1) throw new Error(`${found.length ? "Ambiguous" : "Unavailable"} ${option.name}: ${requested}. Available: ${all.map(item => `${item.name} [${item.value}]`).join(", ")}`);
+  if (found.length !== 1) throw new Error(`${found.length ? "AGY offers several matches" : "AGY does not offer a match"} for ${option.name} "${requested}". Available: ${all.map(item => `${item.name} [${item.value}]`).join(", ")}`);
   return found[0]!;
 }
 export function splitRequest(model: string | undefined, effort: string | undefined): { model?: string; effort?: string } {
@@ -54,12 +54,12 @@ export function splitRequest(model: string | undefined, effort: string | undefin
   const suffix = /(?:[\s_-]+)(low|medium|high|xhigh|extra|max)$/i.exec(model.trim());
   if (!suffix) return { model, effort };
   const embedded = normalize(suffix[1]!);
-  if (effort && normalize(effort) !== embedded && !([normalize(effort), embedded].every(value => value === "extra" || value === "xhigh"))) throw new Error(`Conflicting effort in model '${model}' and effort '${effort}'`);
+  if (effort && normalize(effort) !== embedded && !([normalize(effort), embedded].every(value => value === "extra" || value === "xhigh"))) throw new Error(`Model "${model}" and thinking level "${effort}" disagree; send the thinking level only once.`);
   return { model: model.trim().slice(0, suffix.index), effort: effort ?? embedded };
 }
 export function snapshot(options: ConfigOption[], requested: { model?: string; effort?: string }): Configuration {
   const model = selector(options, "model"), effort = selector(options, "effort");
-  const label = (option: ConfigOption | undefined) => option ? values(option).find(item => item.value === option.currentValue)?.name ?? String(option.currentValue) : "AGY default (not exposed)";
+  const label = (option: ConfigOption | undefined) => option ? values(option).find(item => item.value === option.currentValue)?.name ?? String(option.currentValue) : "AGY default (not reported)";
   return { options, requestedModel: requested.model, requestedEffort: requested.effort, modelId: typeof model?.currentValue === "string" ? model.currentValue : undefined, effortId: typeof effort?.currentValue === "string" ? effort.currentValue : undefined, appliedModel: label(model), appliedEffort: label(effort) };
 }
 export async function configureSession(
@@ -75,14 +75,14 @@ export async function configureSession(
     if (requested === undefined) continue;
     if (!requested.trim()) throw new Error(`${kind} must not be blank`);
     const option = selector(options, kind);
-    if (!option) throw new Error(`Cannot set ${kind}; available: ${available(options, kind)}`);
+    if (!option) throw new Error(`AGY cannot set ${kind}; available: ${available(options, kind)}`);
     const chosen = matchValue(option, requested);
     if (typeof option.currentValue !== "string") throw new Error(`${option.name} is not a string selector`);
     if (option.currentValue !== chosen.value) options = await set(option.id, chosen.value);
     const confirmed = options.find(item => item.id === option.id);
-    if (confirmed?.currentValue !== chosen.value) throw new Error(`Server did not confirm ${option.name}=${chosen.value}. Available: ${available(options, kind)}`);
+    if (confirmed?.currentValue !== chosen.value) throw new Error(`AGY did not confirm ${option.name} = ${chosen.value}. Available: ${available(options, kind)}`);
     expected.set(option.id, chosen.value);
   }
-  for (const [id, value] of expected) if (options.find(item => item.id === id)?.currentValue !== value) throw new Error(`Server changed requested configuration ${id} after another option was set`);
+  for (const [id, value] of expected) if (options.find(item => item.id === id)?.currentValue !== value) throw new Error(`AGY changed ${id} after another option was set; the requested configuration was not kept.`);
   return snapshot(options, request);
 }

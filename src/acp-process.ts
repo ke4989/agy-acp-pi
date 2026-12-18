@@ -1,6 +1,6 @@
 import { execFile, type ChildProcessWithoutNullStreams } from "node:child_process";
 import spawn from "cross-spawn";
-import type { AgentConfig } from "./config.ts";
+import { agentEnvironment, type AgentConfig } from "./config.ts";
 
 const MAX_STDERR_CHARS = 8_000;
 const EOF_GRACE_MS = 300;
@@ -40,7 +40,7 @@ export class AcpProcess {
   static async start(options: AcpProcessOptions): Promise<AcpProcess> {
     const child = spawn(options.config.command, [...options.config.args], {
       cwd: options.cwd,
-      env: { ...process.env, ...options.config.env },
+      env: agentEnvironment(options.config),
       shell: false,
       windowsHide: true,
       stdio: ["pipe", "pipe", "pipe"],

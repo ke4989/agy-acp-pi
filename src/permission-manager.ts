@@ -6,12 +6,13 @@ import { redactText } from "./redact.ts";
 import { review, type JsonInference } from "./reviewer.ts";
 import { matchesProhibition, matchesRule, operation, planPermissions, type Operation } from "./preauthorize.ts";
 import type { AuthorizationSnapshot } from "./human-authorization.ts";
-import { permissionLabel, type ApprovalAudit, type ApprovalDiagnostic, type ApprovalReviewAttempt, type ApprovalCounts, type PermissionFallback, type PermissionMode, type PermissionRule } from "./permission-types.ts";
+import { matchesNativeAsk } from "./native-permissions.ts";
+import { permissionLabel, type ApprovalMethod, type ApprovalAudit, type ApprovalDiagnostic, type ApprovalReviewAttempt, type ApprovalCounts, type PermissionMode, type PermissionRule } from "./permission-types.ts";
 
 const cancelled: acp.RequestPermissionResponse = { outcome: { outcome: "cancelled" } };
 export interface PermissionManagerOptions {
-  mode: PermissionMode; fallback: PermissionFallback; humanAuthorization: string; authorization?: () => AuthorizationSnapshot; task: string; cwd: string;
-  deny: PermissionRule[]; infer: JsonInference; managedInfer?: JsonInference; mainInfer?: JsonInference; signal: AbortSignal; isCurrent: () => boolean; ui: PermissionContext;
+  mode: PermissionMode; approvalMethod: ApprovalMethod; nativeAsk?: readonly string[]; humanAuthorization: string; authorization?: () => AuthorizationSnapshot; task: string; cwd: string;
+  deny: PermissionRule[]; infer: JsonInference; managedInfer?: JsonInference; mainInfer?: JsonInference; signal: AbortSignal; isCurrent: () => boolean; policyGuard?: () => string | undefined; ui: PermissionContext;
   onState: (state: "Reviewing permission" | "Waiting for permission" | "Planning permissions" | "Running") => void;
   onChange?: () => void;
   onManualWait?: (waiting: boolean) => void;
@@ -29,7 +30,8 @@ export class PermissionManager {
   #finished = false;
   #tail: Promise<unknown> = Promise.resolve();
   constructor(readonly options: PermissionManagerOptions) {}
-  get label(): string { return permissionLabel(this.options.mode, this.options.fallback); }
+  get approvalMethod(): ApprovalMethod { return this.options.approvalMethod; }
+  get label(): string { return permissionLabel(this.options.mode) + " · Approval Method: " + (this.approvalMethod === "agent" ? "Agent" : "Manual"); }
   authorization(): AuthorizationSnapshot {
     return this.options.authorization?.() ?? { text: this.options.humanAuthorization, revision: 0, messageCount: this.options.humanAuthorization.trim() ? 1 : 0 };
   }
@@ -39,9 +41,9 @@ export class PermissionManager {
     const authorization = this.authorization(); this.#authorizationRevision = authorization.revision;
     this.rules = []; this.planIssues.length = 0; this.planError = undefined;
     try {
-      if (!authorization.text.trim()) throw new Error("No direct user authorization is available");
+      if (!authorization.text.trim()) throw new Error("No direct request from you is available to plan from.");
       this.rules = await planPermissions(this.options.infer, { humanAuthorization: authorization.text, delegatedTask: this.options.task, cwd: this.options.cwd, prohibitions: this.options.deny }, this.options.signal, reason => this.planIssues.push(redactText(reason)));
-      if (this.authorization().revision !== authorization.revision) { this.rules = []; this.planError = "User authorization changed during planning"; }
+      if (this.authorization().revision !== authorization.revision) { this.rules = []; this.planError = "Your instructions changed while the whitelist was being planned."; }
       else if (!this.rules.length && this.planIssues.length) this.planError = this.planIssues.join("; ");
       this.counts.whitelisted = this.rules.length;
     } catch (error) {
@@ -61,20 +63,21 @@ export class PermissionManager {
     if (this.#finished || options.signal.aborted || !options.isCurrent()) return cancelled;
     const authorization = this.authorization();
     const invalidated = this.#authorizationRevision !== undefined && this.#authorizationRevision !== authorization.revision;
-    if (invalidated) { this.rules = []; this.#cache.clear(); this.counts.whitelisted = 0; this.planError = "User authorization changed; previous task grants invalidated"; }
+    if (invalidated) { this.rules = []; this.#cache.clear(); this.counts.whitelisted = 0; this.planError = "Your instructions changed, so earlier grants for this task no longer apply."; }
     this.#authorizationRevision = authorization.revision;
-    const current = () => !options.signal.aborted && options.isCurrent() && this.authorization().revision === authorization.revision;
+    const current = () => !options.signal.aborted && options.isCurrent() && this.authorization().revision === authorization.revision && !options.policyGuard?.();
+    const invalidReason = () => options.policyGuard?.() ?? (options.signal.aborted || !options.isCurrent() ? "The task was cancelled while this approval was pending." : "Your instructions changed while this approval was pending.");
     let op: Operation;
     try { op = await operation(request, options.cwd); }
     catch (error) { op = { kind: request.toolCall.kind ?? "other", paths: [], complete: false, issues: [redactText(error instanceof Error ? error.message : String(error))] }; }
     const hash = createHash("sha256").update(JSON.stringify({ kind: request.toolCall.kind, name: request.toolCall.name, rawInput: request.toolCall.rawInput, paths: op.paths, cwd: op.cwd, url: op.url })).digest("hex");
     const diagnostic: ApprovalDiagnostic = {
-      fallback: options.fallback, operationComplete: op.complete, parseIssues: op.issues ?? [],
+      approvalMethod: options.approvalMethod, operationComplete: op.complete, parseIssues: op.issues ?? [],
       inputKeys: request.toolCall.rawInput && typeof request.toolCall.rawInput === "object" ? Object.keys(request.toolCall.rawInput) : [],
       preauthorization: { outcome: options.mode !== "preauth" ? "not-applicable" : invalidated ? "invalidated" : this.planError ? "plan-failed" : "miss", rules: this.rules.length, rejectedRules: this.planIssues.length, ...(this.planError ? { reason: this.planError } : {}) },
       authorization: { messageCount: authorization.messageCount, chars: authorization.text.length, revision: authorization.revision }, durationMs: 0,
     };
-    let source: ApprovalAudit["source"] = "user", reason = "Manual permission selection", decision = "ask_user";
+    let source: ApprovalAudit["source"] = "user", reason = "Waiting for your decision.", decision = "ask_user";
     let response: acp.RequestPermissionResponse | undefined;
     let recorded = false;
     const reviewAttempts: ApprovalReviewAttempt[] = [];
@@ -95,15 +98,17 @@ export class PermissionManager {
       // Explicit denials precede all grants, including recognizable targets in incomplete payloads.
       for (const rule of options.deny) {
         const denyRule = rule.kind === "read" ? { ...rule, kind: "edit" as const } : rule;
-        if (await matchesProhibition(denyRule, op, options.cwd)) { source = "deny"; reason = "Explicit task/user prohibition"; response = select("reject_once") ?? cancelled; break; }
+        if (await matchesProhibition(denyRule, op, options.cwd)) { source = "deny"; reason = "Blocked by an explicit deny rule."; response = select("reject_once") ?? cancelled; break; }
       }
-      if (!response && op.complete && this.#cache.has(hash)) { source = "cache"; decision = this.#cache.get(hash)!; reason = "Identical operation approved/rejected within this task"; response = select(decision as acp.PermissionOptionKind) ?? (decision === "reject_once" ? cancelled : undefined); }
-      if (!response && options.mode === "preauth" && authorization.text.trim()) for (const rule of this.rules) {
-        if (await matchesRule(rule, op, options.cwd, true)) { source = "whitelist"; reason = "Task preauthorization exact match"; diagnostic.preauthorization.outcome = "matched"; response = select("allow_once"); break; }
+      const nativeAsk = !response && await matchesNativeAsk(options.nativeAsk ?? [], op, options.cwd);
+      if (nativeAsk) { diagnostic.nativeAsk = true; reason = "AGY's own rules require approval for this operation, so the task whitelist and earlier approvals do not apply."; }
+      if (!response && op.complete && (!nativeAsk || this.#cache.get(hash) === "reject_once") && this.#cache.has(hash)) { source = "cache"; decision = this.#cache.get(hash)!; reason = "This exact operation was already decided earlier in this task."; response = select(decision as acp.PermissionOptionKind) ?? (decision === "reject_once" ? cancelled : undefined); }
+      if (!response && !nativeAsk && options.mode === "preauth" && authorization.text.trim()) for (const rule of this.rules) {
+        if (await matchesRule(rule, op, options.cwd, true)) { source = "whitelist"; reason = "Matches this task's preauthorization whitelist."; diagnostic.preauthorization.outcome = "matched"; response = select("allow_once"); break; }
       }
-      if (!response && !op.complete) reason = "Operation cannot be evaluated completely: " + (op.issues?.join("; ") || "missing operation arguments");
-      else if (!response && !authorization.text.trim()) reason = "No direct user authorization is available; task descriptions cannot supply it";
-      else if (!response && (options.mode === "agent" || options.mode === "preauth" && options.fallback === "agent")) {
+      if (!response && !op.complete) reason = "AGY did not send enough information to evaluate this operation: " + (op.issues?.join("; ") || "missing operation arguments");
+      else if (!response && !authorization.text.trim()) reason = "No direct request from you is available to judge this operation; the task text alone cannot authorize it.";
+      else if (!response && this.approvalMethod === "agent") {
         options.onState("Reviewing permission"); source = "agent";
         const stages: Array<{ reviewer: ApprovalReviewAttempt["reviewer"]; infer: JsonInference }> = [
           { reviewer: options.mainInfer ? "subagent" : "main", infer: options.infer },
@@ -125,36 +130,36 @@ export class PermissionManager {
             if (!judged.requiresHuman && judged.decision !== "ask_user") {
               decision = judged.decision.startsWith("allow") ? "allow_once" : "reject_once";
               response = select(decision as acp.PermissionOptionKind);
-              if (!response && decision === "reject_once") { response = cancelled; reason += "; no one-time reject option, request cancelled"; }
-              if (!response) { optionUnavailable = true; reason += "; server provides no matching one-time allow option"; }
-              if (response?.outcome.outcome === "selected" && judged.decision.endsWith("always")) this.#cache.set(hash, decision as "allow_once" | "reject_once");
+              if (!response && decision === "reject_once") { response = cancelled; reason += "; AGY offered no reject option, so the request was cancelled."; }
+              if (!response) { optionUnavailable = true; reason += "; AGY offered no matching allow option."; }
+              if (response?.outcome.outcome === "selected" && judged.decision.endsWith("always") && (!nativeAsk || decision === "reject_once")) this.#cache.set(hash, decision as "allow_once" | "reject_once");
             }
             reviewAttempts.push({ reviewer, outcome: response ? "decided" : "deferred", decision: judged.decision, reason: redactText(reason).slice(0, 600), durationMs: Date.now() - reviewStarted, ...(stage.infer.lastRun ? { inference: { ...stage.infer.lastRun } } : {}) });
           } catch (error) {
             if (!current()) break;
-            reason = "Reviewer fallback: " + (error instanceof Error ? error.message : String(error));
+            reason = "Approval Agent stage failed: " + (error instanceof Error ? error.message : String(error));
             reviewAttempts.push({ reviewer, outcome: "failed", reason: redactText(reason).slice(0, 600), durationMs: Date.now() - reviewStarted, ...(stage.infer.lastRun ? { inference: { ...stage.infer.lastRun } } : {}) });
           }
           if (response || optionUnavailable) break;
         }
-      } else if (!response && op.complete && authorization.text.trim()) reason = options.mode === "preauth" ? "No task preauthorization rule matched; configured fallback is manual" : "Selected permission mode requires manual approval";
-      if (!current()) { reason = options.signal.aborted || !options.isCurrent() ? "Task cancelled while permission was pending" : "User authorization changed while permission was pending"; response = cancelled; }
+      } else if (!response && op.complete && authorization.text.trim()) reason = nativeAsk ? "AGY's own rules require your approval for this operation." : options.mode === "preauth" ? "No preauthorization rule matched, and the Approval Method is Manual." : "The Approval Method is Manual.";
+      if (!current()) { reason = invalidReason(); response = cancelled; }
       if (!response) {
         source = "user"; diagnostic.manualReason = reason; options.onState("Waiting for permission"); this.counts.manual++;
         if (options.ui.hasUI) options.onManualWait?.(true);
         try {
           response = await requestPermissionFromPi(request, options.ui, options.signal, current, [
-            `Policy: ${this.label} · fallback ${options.fallback}`,
-            "Automatic approval: " + redactText(reason).slice(0, 300),
-            ...(reviewAttempts.length ? ["Review stages: " + reviewAttempts.map(attempt => `${attempt.reviewer} ${attempt.outcome}`).join(" → ")] : []),
+            `Permission Mode: ${this.label}`,
+            "Why you are being asked: " + redactText(reason).slice(0, 300),
+            ...(reviewAttempts.length ? ["Approval Agent stages: " + reviewAttempts.map(attempt => `${attempt.reviewer} ${attempt.outcome}`).join(" → ")] : []),
             "Details: /agy permission history",
           ]);
         } finally { if (options.ui.hasUI) options.onManualWait?.(false); }
       }
-      if (!current()) { response = cancelled; reason = "Task cancelled or user authorization changed while permission was pending"; }
+      if (!current()) { response = cancelled; reason = invalidReason(); }
       record(); return response;
     } finally {
-      if (!recorded && !current()) { response = cancelled; reason = "Task cancelled or user authorization changed while permission was pending"; record(); }
+      if (!recorded && !current()) { response = cancelled; reason = invalidReason(); record(); }
       if (!options.signal.aborted && options.isCurrent()) options.onState("Running");
     }
   }

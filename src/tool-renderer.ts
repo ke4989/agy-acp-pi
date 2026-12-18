@@ -1,8 +1,9 @@
 import type { AgentToolResult, Theme } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences, Text, type Component } from "@earendil-works/pi-tui";
 import type { AcpDelegateDetails } from "./update-collector.ts";
-import { resultOutput } from "./delegate-result.ts";
+import { permissionSummary, resultOutput } from "./delegate-result.ts";
 import { lifecycleFromPartial } from "./lifecycle.ts";
+import { taskElapsedLabel } from "./settings.ts";
 const COLLAPSED_LINES = 3, COLLAPSED_CHARS = 360;
 interface DelegateArgs { task: string; model?: string; effort?: string; proxyPort?: number; newSession?: boolean; }
 interface RenderContext { readonly lastComponent: Component | undefined; readonly executionStarted: boolean; readonly expanded: boolean; readonly isError: boolean; }
@@ -27,8 +28,9 @@ export const agyDelegateRenderers = {
     const details = result.details;
     if (options.isPartial) { const active = lifecycleFromPartial(result); const label = active === "waiting_permission" ? "Waiting for permission" : active === "starting" ? "Starting" : "Running"; return textComponent(context, theme.fg("muted", "Status: ") + theme.fg("accent", label) + (details?.configuration?.appliedModel ? theme.fg("muted", " · " + details.configuration.appliedModel + " · " + details.configuration.appliedEffort) : "")); }
     const status = context.isError ? "Failed" : details?.cancelled ? "Cancelled" : details?.outcome === "failed" ? "Failed" : "Completed"; const color = status === "Completed" ? "success" : status === "Failed" ? "error" : "warning";
-    let content = theme.fg("muted", "Status: ") + theme.fg(color, status); if (details?.configuration) content += theme.fg("muted", " · " + details.configuration.appliedModel + " · " + details.configuration.appliedEffort); if (details?.durationMs !== undefined) content += theme.fg("muted", " · " + Math.round(details.durationMs / 1000) + "s");
+    let content = theme.fg("muted", "Status: ") + theme.fg(color, status); if (details?.configuration) content += theme.fg("muted", " · " + details.configuration.appliedModel + " · " + details.configuration.appliedEffort); if (details?.durationMs !== undefined) content += theme.fg("muted", " · " + taskElapsedLabel(details.executionMs ?? details.durationMs, details.timeoutMs));
     if (details?.agent) content += "\n" + theme.fg("muted", "Agent: ") + normalizedText(details.agent);
+    for (const line of permissionSummary(details)) content += "\n" + theme.fg("muted", line);
     if (details?.configuration?.requestedModel || details?.configuration?.requestedEffort) content += "\n" + theme.fg("muted", "Requested: ") + normalizedText([details.configuration.requestedModel, details.configuration.requestedEffort].filter(Boolean).join(" "));
     if (status === "Completed") { const output = displayText(resultOutput(textOutput(result), details), options.expanded); if (output.text) content += "\n" + theme.fg("muted", "Result: ") + theme.fg("toolOutput", output.text) + (output.truncated ? theme.fg("muted", "\n… (toggle tool details to expand)") : ""); }
     else content += "\n" + theme.fg("error", displayText(resultOutput(textOutput(result), details), options.expanded).text);

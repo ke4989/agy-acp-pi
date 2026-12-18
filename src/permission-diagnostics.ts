@@ -18,14 +18,14 @@ export function permissionHistoryLines(entries: readonly ApprovalAudit[]): strin
   return entries.flatMap(entry => {
     const diagnostic = entry.diagnostic;
     return [
-      `${entry.time} · ${entry.tool} · ${entry.mode}${diagnostic ? " / " + diagnostic.fallback : ""} · ${entry.source} · ${entry.decision}`,
+      `${entry.time} · ${entry.tool} · ${entry.mode}${diagnostic ? " / " + diagnostic.approvalMethod : ""} · ${entry.source} · ${entry.decision}`,
       entry.reason,
       ...(diagnostic ? [
         `Preauthorization: ${diagnostic.preauthorization.outcome} · ${diagnostic.preauthorization.rules} rules · ${diagnostic.preauthorization.rejectedRules} invalid rules${diagnostic.preauthorization.reason ? " · " + diagnostic.preauthorization.reason : ""}`,
         `Operation: ${diagnostic.operationComplete ? "complete" : "incomplete"} · fields ${diagnostic.inputKeys.join(", ") || "none"}${diagnostic.parseIssues.length ? " · " + diagnostic.parseIssues.join("; ") : ""}`,
         `Direct user context: ${diagnostic.authorization.messageCount} messages · ${diagnostic.authorization.chars} characters · ${diagnostic.durationMs}ms`,
-        ...(diagnostic.manualReason ? ["Manual fallback: " + diagnostic.manualReason] : []),
-      ] : ["Detailed parsing/fallback diagnostics were not recorded by this version"]),
+        ...(diagnostic.manualReason ? ["Manual approval reason: " + diagnostic.manualReason] : []),
+      ] : ["Detailed parsing/approval diagnostics were not recorded by this version"]),
       ...(entry.reviewAttempts?.map(attempt => `  ${attempt.reviewer}: ${attempt.outcome}${attempt.inference?.model ? " · " + attempt.inference.model : ""} · ${attempt.durationMs ?? "unknown"}ms · ${attempt.inference?.calls ?? "unknown"} calls · ${attempt.reason}`) ?? []),
     ];
   });

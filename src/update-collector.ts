@@ -36,6 +36,7 @@ export interface AcpDelegateDetails {
   readonly outcome?: "failed";
   readonly status?: "Completed" | "Failed" | "Cancelled";
   readonly session?: SessionDetails;
+  readonly permission?: { mode: string; approvalMethod: "manual" | "agent"; toolPermission?: string };
 }
 
 export interface PartialToolResult {
@@ -111,7 +112,7 @@ export class UpdateCollector {
 
   finish(stopReason?: string): { text: string; details: AcpDelegateDetails } {
     this.#flush();
-    const text = this.#message.trim() || "ACP agent completed without a text response.";
+    const text = this.#message.trim() || "AGY finished without a text reply.";
     return { text, details: this.snapshot(stopReason) };
   }
 

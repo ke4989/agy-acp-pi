@@ -9,6 +9,8 @@ import type { UsagePreferences } from "./usage.ts";
 
 export interface UiPreferences { widget?: boolean; status?: boolean; model?: boolean; proxy?: boolean; permission?: boolean; quota?: boolean; resetCountdown?: boolean; elapsed?: boolean; approvalCounts?: boolean; collapseOutput?: boolean; statusPlacement?: "footer" | "aboveEditor"; taskPlacement?: "aboveEditor" | "belowEditor"; taskMaxRows?: number; taskKeepRecent?: boolean; }
 export interface Settings { command?: string; inheritPiAcpEnv?: boolean; proxy?: string; model?: string; effort?: string; proxyPort?: number; ui?: UiPreferences; timeoutMs?: number; permission?: PermissionSettings; usage?: UsagePreferences; }
+export const DEFAULT_STATUS_PLACEMENT = "footer";
+export const DEFAULT_TASK_PLACEMENT = "aboveEditor";
 export const DEFAULT_TASK_TIMEOUT_MS = 0;
 export const MAX_TASK_TIMEOUT_MS = 2147483647;
 export function taskTimeoutMs(value: unknown): number {
@@ -21,9 +23,13 @@ export function taskTimeoutMinutes(value: string): number {
   return taskTimeoutMs(Math.round(ms));
 }
 export function taskTimeoutLabel(value: number): string { return value === 0 ? "Unlimited" : value % 60000 === 0 ? `${value / 60000} min` : `${value / 1000} s`; }
+export function taskElapsedLabel(durationMs: number, timeoutMs?: number): string {
+  return `${Math.floor(durationMs / 1000)}s` + (timeoutMs ? "/" + (timeoutMs % 60000 === 0 ? `${timeoutMs / 60000}m` : `${timeoutMs / 1000}s`) : "");
+}
 export function port(value: number): number { if (!Number.isInteger(value) || value < 1 || value > 65535) throw new Error("proxyPort must be an integer from 1 to 65535"); return value; }
 export function readSettings(path: string): Settings {
-  if (!existsSync(path)) return {};
+  // Only a missing file gets installation defaults; existing configurations still require valid choices.
+  if (!existsSync(path)) return { permission: { mode: "preauth", approvalMethod: "agent" } };
   return validateSettings(JSON.parse(readFileSync(path, "utf8")));
 }
 function validateSettings(input: unknown): Settings {
@@ -53,8 +59,7 @@ function validateSettings(input: unknown): Settings {
       else throw new Error("Unknown usage field: " + key);
     }
   }
-  if (data.permission !== undefined) validatePermissionSettings(data.permission);
-  return data as Settings;
+  return { ...data, ...(data.permission === undefined ? {} : { permission: validatePermissionSettings(data.permission) }) } as Settings;
 }
 export function saveSettings(path: string, settings: Settings): void {
   validateSettings(settings);

@@ -8,7 +8,7 @@
 
 - **统一控制面板**：方向键导航、输入过滤、当前值定位，合法的持久配置立即保存。
 - **确认实际模型**：从服务器查询配置选项，先选择模型和其支持的思考等级，确认服务器返回值后才提交任务。可直接用自然语言提出模型显示名称和思考等级，扩展按实时服务器选项解析。
-- **五种权限模式**：官方默认审批、操作系统沙箱、显式跳过审批、独立子代理审批，以及带手动或模型审批的任务级预授权。
+- **五种权限模式**：Always Proceed、Request Review、Strict、Preauthorize、Sandbox 控制工具权限及受支持的沙箱执行；额外权限审批可选择 Manual 或 Agent 审批。
 - **代理覆盖**：配置仅供 AGY 子进程使用的代理端口或 URL，支持当前 Pi 会话或单次任务覆盖。
 - **可视化额度条**：展示共享池、重置倒计时和缓存新鲜度；额度通过官方 CLI 命令查询，刷新失败后有退避机制，并在额度和 ACP 工作前检查 CLI 认证状态。
 - **调用诊断**：记录最近的 AGY CLI 调用来源、命令、脱敏代理、进程号、耗时和结果，同时写入 `agy-acp/cli` 会话条目。
@@ -17,8 +17,8 @@
 
 ## 前置条件
 
-- Node.js **22.19.0 或更高版本**，以及兼容的 Pi。
-- 用户自行安装、认证的官方未修改 `agy` CLI。1.5.21 提供旧版官方额度命令，1.5.22 起采用 `usage --json`。可用模型和沙箱能力由本机 CLI 及操作系统决定。
+- 符合 [package.json](package.json) 要求的 Node.js，以及兼容的 Pi。
+- 用户自行安装、认证的官方未修改 `agy` CLI。可用模型和沙箱能力由账户、本机 CLI 及操作系统决定。
 - 完整控制面板需要 Pi 交互界面；非交互模式仍可使用命令和工具。
 
 ## 安装
@@ -36,7 +36,7 @@ pi install git:github.com/ke4989/agy-acp-pi
 npm install agy-acp-pi
 ```
 
-重启 Pi 或重新加载资源后输入 `/agy`。包清单同时声明扩展入口和 `agy-acp` 技能。`pi-package` 关键词用于 [pi.dev/packages](https://pi.dev/packages) 发现；发布和索引收录是不同步骤。
+重启 Pi 或重新加载资源后输入 `/agy`。包清单同时声明扩展入口和 `agy-acp` 技能。`pi-package` 关键词用于 [pi.dev/packages](https://pi.dev/packages) 发现。
 
 `pi-acp-delegate` 是可选的共存扩展。用户单独安装它后，其 `/acp`、`acp_delegate` 与本包的 `/agy`、`agy_delegate`、`agy_usage` 使用不同名称。完整复用归属见 [NOTICE.md](NOTICE.md)。
 
@@ -57,17 +57,19 @@ npm install agy-acp-pi
 
 `/agy model` 打开模型与思考等级选择页；`/agy models` 列出可用模型及当前模型支持的思考等级。`/agy model <名称或 ID> [等级]` 选择并保存经服务器确认的默认值，`/agy model reset` 恢复服务器默认值。
 
-让主助手使用 AGY 时，提供目标、允许读写的路径、禁止事项和交付标准。`agy_delegate` 支持 `task`、`model`、`effort`、`newSession`、`proxyPort` 或 `proxy`、`timeoutMs`、`permissionMode`、`permissionFallback`。模型显示名称、ID 或明确简写以及思考等级都会按实时服务器选项解析，并在任务开始前确认，无需提供模型 ID。`agy_usage` 支持可选的 `refresh`、`model` 参数。
+让主助手使用 AGY 时，提供任务内容，以及可选的允许读写的路径、禁止事项和交付标准。`agy_delegate` 支持 `task`、`model`、`effort`、`newSession`、`proxyPort` 或 `proxy`、`timeoutMs`、`permissionMode`、`approvalMethod`。模型显示名称、ID 或明确简写以及思考等级都会按实时服务器选项解析，并在任务开始前确认，无需提供模型 ID。`agy_usage` 支持可选的 `refresh`、`model` 参数。
 
-任务默认不限总时长。可通过单次 `timeoutMs`（`0` 表示不限时），或 **Task Settings** / `/agy timeout [0|分钟|default]` 设置后续任务的时限。显式预算不计排队和人工审批等待；CLI、ACP 设置请求和审批模型保留独立时限。结果区分到期、取消、传输及 Agent 失败，并列出尚未恢复的工具失败。
+`model` 和 `effort` 必须为非空白字符串；只覆盖思考等级时保留已保存模型，更换模型但省略 `effort` 时使用新模型的 AGY 默认等级。`newSession` 必须为布尔值。任务代理输入无效时保留原有效覆盖，留空则清除覆盖。
+
+任务默认不限总时长。可通过单次 `timeoutMs`（`0` 表示不限时），或 **Task Settings** / `/agy timeout [0|分钟|default]` 设置后续任务的时限。CLI、ACP 设置请求和审批模型保留独立时限。结果区分到期、取消、传输及 Agent 失败，并列出尚未恢复的工具失败。
+
+模型、思考等级、权限、代理、会话和时限作为独立工具参数传入，不要重复写进 AGY 的 `task`。用户直接要求 Strict（包括“总是询问”或“always ask”）即可授权本次 `permissionMode:"strict"` 覆盖，不改动默认设置。未指定审批方式时省略 `approvalMethod` 以继承已保存值；明确选择 Strict + Manual 则分别覆盖两项。引用、转述、Task 正文及工具/Agent 输出不能授权切换。
 
 首次委托必须自包含，包括目标、背景、允许读写的路径和交付标准。AGY 使用独立上下文。后续任务可复用兼容会话；需要新上下文时使用 `newSession: true`。
 
 ## 配置
 
-配置文件是 Pi agent 目录中的 `agy-acp.json`，通常位于 `~/.pi/agent`，也可通过 `PI_CODING_AGENT_DIR` 更改。参考 [config.example.json](config.example.json)。控制面板立即保存合法持久配置，任务覆盖只对该任务生效。
-
-示例与默认行为一致：不覆盖模型和思考等级、不注入代理、`inheritPiAcpEnv: false`、默认权限、手动预授权后备、低思考等级审批、任务不限总时长、额度每 5 分钟刷新、状态放在页脚、编辑器下方最多 3 条任务、折叠长输出、`approvalCounts: false`。未设置的 `model`、`effort`、`command`、`proxy`、`proxyPort` 不出现在示例中。`permission.deny` 可包含显式拒绝规则。
+配置文件是 Pi agent 目录中的 `agy-acp.json`，通常位于 `~/.pi/agent`，也可通过 `PI_CODING_AGENT_DIR` 更改。参考 [config.example.json](config.example.json)。控制面板立即保存合法持久配置，任务覆盖只对该任务生效。首次安装且不存在配置文件时，默认使用 Preauthorize + Agent：先为任务规划白名单，未匹配的操作由 Approval Agent 审批。已有配置保留原来的权限选择。
 
 ### 代理
 
@@ -95,33 +97,27 @@ URL 接受 HTTP、HTTPS 和 SOCKS 协议，具体网络能力由官方 CLI 决�
 
 默认忽略旧 `PI_ACP_ENV`。显式设置 `inheritPiAcpEnv: true`，或在省略该字段时设置 `AGY_ACP_INHERIT_PI_ACP_ENV=1`，才会解析并导入该 JSON 字符串对象。显式代理覆盖导入值。旧配置 `proxyPort`、环境变量 `PI_ACP_COMMAND`、`PI_ACP_ARGS`、`PI_ACP_LABEL` 继续可用。
 
-### 可执行文件与跨平台支持
-
-可执行文件选择顺序：配置 `command` → `AGY_ACP_COMMAND` → 旧 `PI_ACP_COMMAND` → 自动探测。路径可以包含空格，不要在字段值里额外加入 shell 引号。`PI_ACP_ARGS` 是 JSON 字符串数组，须与显式命令一起使用；默认参数为 `["acp"]`。
-
-自动探测在 macOS/Linux 的 PATH 查找 `agy`，在 Windows 查找 `agy.exe`、`agy.cmd`，随后检查常规用户安装目录。Windows 命令脚本通过 `cross-spawn` 启动。不要把不可信脚本配置为可执行文件。
-
-沙箱模式传入官方 `--sandbox`，由 AGY 根据已安装的 CLI 和操作系统能力判断是否支持。不支持时返回官方诊断，扩展保持所选权限模式。
-
 ### 权限治理
+
+**Permission Mode** 控制 AGY 的工具权限和受支持的沙箱执行，**Approval Method** 独立决定由谁处理审批请求。
 
 | 模式 | 行为 |
 | --- | --- |
-| `default` | 使用官方规则，需要时手动审批。 |
-| `sandbox` | 请求官方操作系统沙箱，由 AGY 验证支持情况。 |
-| `skip` | 仅在显式选择后使用官方 `--dangerously-skip-permissions`。 |
-| `agent` | 无工具的独立模型推理检查权限请求；未决时依次升级到受管 `pi-subagents` 代理和当前 Pi 模型，最后转手动审批。 |
-| `preauth` / `preauthorize` | ACP 客户端任务级预授权；范围外操作采用 `manual` 或 `agent` 后备。 |
+| `always-proceed` | 自动运行工具，仍受 AGY 自身规则约束，也可能出现审批提示。 |
+| `request-review` | 敏感操作请求审批；AGY 允许规则可能直接放行部分操作。 |
+| `strict` | 每个工具操作都请求审批，包括读取。 |
+| `preauth` / `preauthorize` | Strict 加本次任务的有效白名单，未覆盖操作采用所选审批方式。 |
+| `sandbox` | 请求 AGY 沙箱执行，由平台决定是否可用；隔离效果未经验证。 |
 
-在 **Permission Settings** 选择模式及审批模型，或使用 `/agy permission <mode>`。审批通过 Pi 模型注册表运行，消耗所选提供商额度。Subagent 模式按“已配置 Subagent → 受管 `pi-subagents` 代理 → 当前 Pi 模型 → 人工”依次处理；Main 模式未决时直接转人工。各模型上下文独立且无工具。受管阶段使用可选的 `pi-subagents` 扩展，未安装时跳过。明确拒绝和取消会终止回退；操作不完整或有歧义时转人工，无界面则取消。
+`approvalMethod` 为 `manual`（由你审批）或 `agent`（由 Approval Agent 模型判断）。对于 AGY 发出的请求，其 Ask 规则先于任务白名单和此前审批；Deny 规则可以在不询问时阻止操作。并非所有操作都会触发审批，因此 `permission.deny` 只支持 Strict 或 Preauthorize。
 
-Approval Agent 每层默认 **200 秒**，与思考等级无关。**Stage Timeout** 支持 1000–2147483647 整数毫秒，已有覆盖值继续生效。直接审批默认请求 **32,768 输出 Token**，可设为 256–32768，并按模型声明的输出上限收敛；Pi 和提供商限制同样适用，受管阶段使用宿主输出预算。可配置一次暂时错误或 JSON 格式恢复重试，与原调用共享单层时限；明确决定和输出截断均不重试。
+在 **Permission Settings** 分别选择 Permission Mode、Approval Method 和 Approval Agent，或使用 `/agy permission <mode>`。审批通过 Pi 模型注册表运行，消耗所选提供商额度。Subagent 模式按“已配置 Subagent → 受管 `pi-subagents` 代理 → 当前 Pi 模型 → 人工”依次处理；Main 模式未决时直接转人工。各模型上下文独立且无工具。受管阶段使用可选的 `pi-subagents` 扩展，未安装时跳过。明确拒绝和取消会终止回退；操作不完整或有歧义时转人工，无界面则取消。
 
-授权来自用户直接输入。原始目标在代理调整、简短续跑及同分支重载后保留；后续限制会撤销已有授权并使待处理决定失效。Agent、工具和委托文本只提供上下文，不新增权限。预授权逐条校验规则、规范化路径，精确匹配命令与工作目录；显式拒绝优先，任务结束清除活动授权。**Permission History** 和 **Whitelist** 展示解析、规划与审批诊断。会话审计摘要记录实际模型、调用次数及耗时，并省略文件正文，可关闭持久化。
+Approval Agent 每层默认 **200 秒**。**Stage Timeout** 支持 1000–2147483647 整数毫秒，已有覆盖值继续生效。直接审批默认请求 **32,768 输出 Token**，可设为 256–32768，并按模型声明的输出上限收敛；Pi 和提供商限制同样适用，受管阶段使用宿主输出预算。可选择 **No recovery retries**（不重试）或 **1 recovery retry**（恢复重试一次），仅处理暂时错误或 JSON 格式问题，并共享当前阶段时限；即使采用 Manual，Preauthorize 规划也使用 Approval Agent。明确决定和输出截断均不重试。
 
-官方 CLI 的 Agent/Preauthorize 需要 **Request Review** 或 **Strict**（也审批读取操作）策略。扩展在提交提示前检查所选配置及实际 ACP 模式；仅有 `default` 模式或根命令 `--settings` 无法确认已开启送审。已保存的权限选择无需重复确认，配置冲突时不轮换权限模式重试。预授权是内存中的 ACP 客户端策略，操作系统沙箱仍由官方 CLI 提供。
+授权来自用户直接输入。原始目标在代理调整、简短续跑及同分支重载后保留；后续限制会撤销已有授权并使待处理决定失效。Agent、工具和委托文本只提供上下文，不新增权限。预授权逐条校验规则、规范化路径，精确匹配命令与工作目录；显式拒绝优先，任务结束清除活动授权。**Permission Audit History** 和 **Task Whitelist** 展示解析、规划与审批诊断。会话审计摘要记录实际模型、调用次数及耗时，并省略文件正文，可关闭持久化。
 
-普通 AGY 使用自动放行时，可选择 **Permission Settings → Set Up Isolated Strict Review**，或执行 `/agy permission setup-review`。这项显式操作创建独立 Strict 配置，经无推理检查后启用；原有 Pi/AGY 设置及认证不变，不复制凭据。`/agy permission check` 检查兼容性，`/agy permission profile <绝对目录>` 选择已有配置，`/agy permission inherit-review` 恢复继承并保留独立配置及历史。选择记录保存在 `agy-acp.json` 旁的 `agy-acp/review-selection.json`。普通任务只读取选择记录；审批会话按实际配置和策略绑定。配置检查与真实权限回调分别验证，自定义启动器仍使用自己的配置。
+**AGY Review Profile** 提供独立 Strict 来源设置、兼容性检查、选择已有来源和恢复 AGY 自身来源四项操作，对应 `/agy permission setup-review`、`check`、`profile <绝对目录>`、`inherit-review`。设置来源不改变任务的 Permission Mode，也不更改全局设置或登录状态，不复制凭据。检查不运行模型、不批准操作，也不证明审批拦截或系统隔离；任务控制项缺失时仍可使用这些来源操作及诊断。所选设置变化或缺失时明确失败，不自动修复；请检查或明确重选来源后再检查。自定义启动器支持一般检查，但不能执行经过验证的明确权限策略。
 
 ### 额度和显示
 
@@ -131,11 +127,19 @@ Approval Agent 每层默认 **200 秒**，与思考等级无关。**Stage Timeou
 
 **Display & Preferences** 可调整状态字段、位置、额度倒计时、任务行位置及数量、空闲时保留最近任务、紧凑审批计数和输出折叠。继续使用 Pi 默认页脚。完整权限、会话和结果信息可在面板或工具结果中查看。
 
+### 可执行文件与跨平台支持
+
+可执行文件选择顺序：配置 `command` → `AGY_ACP_COMMAND` → 旧 `PI_ACP_COMMAND` → 自动探测。路径可以包含空格，不要在字段值里额外加入 shell 引号。`PI_ACP_ARGS` 是 JSON 字符串数组，须与显式命令一起使用；默认参数为 `["acp"]`。
+
+自动探测在 macOS/Linux 的 PATH 查找 `agy`，在 Windows 查找 `agy.exe`、`agy.cmd`，随后检查常规用户安装目录。Windows 命令脚本通过 `cross-spawn` 启动。不要把不可信脚本配置为可执行文件。
+
+沙箱模式传入官方 `--sandbox`，由 AGY 根据已安装的 CLI 和操作系统能力判断是否支持。不支持时返回官方诊断，扩展保持所选 Permission Mode。配置通过或任务完成都不证明操作系统隔离。扩展为官方 AGY 子进程禁用自动更新，抑制后台更新器弹窗；独立终端及 `agy update` 行为不变。
+
 ## 运行依赖
 
 运行依赖为 ACP SDK、cross-spawn 和 zod。Pi 宿主模块声明在 peer 依赖中，运行时由 Pi 提供。扩展通过 Pi 直接加载 TypeScript。
 
-版本历史见 [CHANGELOG.md](CHANGELOG.md)。问题反馈与功能建议请提交至 [GitHub Issues](https://github.com/ke4989/agy-acp-pi/issues)。
+修改记录见 [CHANGELOG.md](CHANGELOG.md)。问题反馈与功能建议请提交至 [GitHub Issues](https://github.com/ke4989/agy-acp-pi/issues)。
 
 ## 协议与服务使用
 

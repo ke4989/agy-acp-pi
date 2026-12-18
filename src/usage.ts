@@ -12,12 +12,12 @@ export type UsageRefreshSource = "manual" | "startup" | "timer" | "after-task";
 export interface UsageSnapshot { data?: UsageData; loading: boolean; stale: boolean; error?: string; lastAttemptAt?: string; failures: number; backgroundPaused?: boolean; pauseReason?: "authentication" | "auth-check-unavailable"; nextRetryAt?: string; lastSource?: UsageRefreshSource; }
 export function parseUsage(raw: string, fetchedAt = new Date().toISOString()): UsageData {
   let parsed: unknown;
-  try { parsed = JSON.parse(raw); } catch { if (authenticationFailure(raw)) throw new AuthenticationRequiredError("AGY authentication required"); throw new Error("Unsupported official AGY usage JSON schema: invalid JSON"); }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("Unsupported official AGY usage JSON schema: expected an object");
+  try { parsed = JSON.parse(raw); } catch { if (authenticationFailure(raw)) throw new AuthenticationRequiredError("AGY authentication required"); throw new Error("AGY returned quota data that is not valid JSON"); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("AGY returned quota data in an unexpected shape (not a JSON object)");
   const body = parsed as Record<string, unknown>;
   if (body.status !== "SUCCESS") throw new Error("AGY usage returned non-success status: " + String(body.status) + " " + redactText(JSON.stringify(body.error ?? body.message ?? "")).slice(0, 1000));
   const command = body.command as { name?: string; data?: { groups?: unknown; credits?: unknown } } | undefined;
-  if (command?.name !== "usage" || !Array.isArray(command.data?.groups)) throw new Error("Unsupported official AGY usage JSON schema; no quota values were inferred");
+  if (command?.name !== "usage" || !Array.isArray(command.data?.groups)) throw new Error("AGY returned quota data in an unexpected shape; no quota values were assumed");
   const groups = command.data.groups.map((value: unknown): QuotaGroup => {
     if (!value || typeof value !== "object") throw new Error("Invalid quota group");
     const group = value as Record<string, unknown>;
@@ -99,7 +99,7 @@ export class UsageService {
       const run = (args: string[]) => this.access ? this.access.run(config!, args, "usage:" + source, signal, timeout) : this.cli(config!, args, signal, timeout);
       if (!this.version) this.version = (await run(["--version"])).stdout.trim();
       const match = /(?:^|\s)v?(\d+)\.(\d+)\.(\d+)/i.exec(this.version);
-      if (!match) throw new Error("Could not determine AGY CLI version for official usage capability");
+      if (!match) throw new Error("Could not read the AGY CLI version, so the right quota command could not be chosen.");
       const authenticationChecked = await this.access?.ensure(config, "usage:" + source, signal, source !== "manual", timeout);
       signal.throwIfAborted();
       const newer = Number(match[1]) > 1 || Number(match[2]) > 5 || Number(match[2]) === 5 && Number(match[3]) >= 22;
@@ -109,7 +109,7 @@ export class UsageService {
       try { data = parseUsage(result.stdout); }
       catch (error) {
         if (error instanceof AuthenticationRequiredError || authenticationFailure(error)) throw error;
-        throw new Error(`AGY ${this.version} (${args.join(" ")}) quota response could not be parsed: ${error instanceof Error ? error.message : String(error)}. Quota unavailable; any previous values remain cached and stale. Check the official CLI version and report the schema change.`);
+        throw new Error(`AGY ${this.version} (${args.join(" ")}) returned quota data this version cannot read: ${error instanceof Error ? error.message : String(error)}. Quota is unavailable and earlier values stay cached. Check for a newer AGY CLI and report this output format.`);
       }
       if (!this.#stopped && !signal.aborted) { this.#retryAt = 0; this.#snapshot = { data, loading: false, stale: false, failures: 0, lastSource: source, lastAttemptAt: this.#snapshot.lastAttemptAt, ...(authenticationChecked === false ? { backgroundPaused: true, pauseReason: "auth-check-unavailable" as const } : {}) }; }
     } catch (error) {

@@ -21,7 +21,7 @@ export function resolveCliReviewProfile(config: AgentConfig, cwd: string): CliRe
   let selected: string | undefined;
   for (let index = 0; index < config.args.length; index++) {
     const arg = config.args[index]!;
-    if (/^--(?:app[-_]data[-_]dir|cli_dir_name)(?:=|$)/.test(arg)) throw reviewConfigurationError("Cannot verify ACP review policy with custom app-data/CLI directory flags; use an explicit --gemini-dir profile. No task prompt was sent.");
+    if (/^--(?:app[-_]data[-_]dir|cli_dir_name)(?:=|$)/.test(arg)) throw reviewConfigurationError("Custom AGY app-data or CLI directory flags prevent checking the review policy. Use an explicit --gemini-dir profile instead; no prompt was sent.");
     if (/^--gemini[-_]dir(?:=|$)/.test(arg)) {
       if (selected !== undefined) throw reviewConfigurationError("Duplicate --gemini-dir arguments cannot establish a single ACP review profile. No task prompt was sent.");
       const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1) : config.args[++index];
@@ -57,16 +57,16 @@ export function assertCliReviewPolicy(config: AgentConfig, cwd: string, selectio
     } catch (error) { throw reviewConfigurationError("Cannot read a valid tool-permission policy from the selected AGY profile. No task prompt was sent.", error); }
   }
   if (profile.policy !== undefined && !["request-review", "strict"].includes(profile.policy)) {
-    throw reviewConfigurationError("AGY CLI policy bypasses ACP review (" + profile.policy + "). Agent/Preauthorize requires Tool Permission: Request Review or Strict. Use /agy permission setup-review for an isolated Strict profile without changing normal AGY settings. No task prompt was sent.");
+    throw reviewConfigurationError("The AGY profile's own policy (" + profile.policy + ") skips approval prompts, which Agent and Preauthorize need. Set Tool Permission to Request Review or Strict, or run /agy permission setup-review to create an isolated Strict profile without changing your normal AGY settings. No prompt was sent.");
   }
   if (selection?.enabled && (!profile.policy || selection.managed && profile.policy !== "strict")) throw reviewConfigurationError("The selected AGY review profile is missing its required tool-review policy. Check the profile or run explicit review setup. No profile was changed automatically; no task prompt was sent.");
-  if (config.args.some(arg => /^--settings(?:=|$)/.test(arg))) throw reviewConfigurationError("Cannot verify ACP review enforcement from root --settings. Remove that override and use the selected CLI review profile. No task prompt was sent.");
+  if (config.args.some(arg => /^--settings(?:=|$)/.test(arg))) throw reviewConfigurationError("An AGY --settings override prevents checking the review policy. Remove that argument and use the selected AGY Review Profile. No prompt was sent.");
   return profile;
 }
 /** Profile agentMode is not proof of the live session's review behavior. */
 export function assertAcpReviewMode(config: AgentConfig, options: readonly { category?: string | null; currentValue?: unknown }[], requireMode = false): void {
   if (!isOfficialAgy(config)) return;
   const mode = options.find(option => option.category === "mode");
-  if (!mode && requireMode) throw reviewConfigurationError("AGY did not report a live ACP mode for the review compatibility check; review readiness was not confirmed.");
-  if (mode && !["default", "plan"].includes(String(mode.currentValue))) throw reviewConfigurationError("ACP session mode bypasses review (" + String(mode.currentValue) + "). Check the review profile and use /agy new for a fresh session. The current configuration cannot be used for reviewed work.");
+  if (!mode && requireMode) throw reviewConfigurationError("AGY did not report which session mode it is in, so reviewed work cannot start. Check the AGY version and run /agy new for a fresh session.");
+  if (mode && !["default", "plan"].includes(String(mode.currentValue))) throw reviewConfigurationError("AGY's session mode (" + String(mode.currentValue) + ") skips approval prompts, so this configuration cannot run reviewed work. Check the AGY Review Profile and run /agy new for a fresh session.");
 }

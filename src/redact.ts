@@ -21,6 +21,6 @@ export function reviewData(value: unknown): string {
     if (secret.test(key) || key === "rawOutput") return "[redacted]";
     return typeof item === "string" ? redactText(item) : item;
   });
-  if (Buffer.byteLength(text, "utf8") > 262144) throw new Error("Permission review context exceeds 256 KiB; start a new Pi context with the current goal and restrictions");
+  if (Buffer.byteLength(text, "utf8") > 262144) throw new Error("The approval review input is larger than 256 KiB. Start a new Pi context with the current goal and restrictions.");
   return text;
 }

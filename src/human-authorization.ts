@@ -25,6 +25,16 @@ export class HumanAuthorization {
       else if (data?.event === "input" && typeof data.text === "string" && data.source) this.capture(data.text, data.source);
     }
   }
+  // Command/panel task bodies are operation context, never permission-selection evidence.
+  directTexts(): readonly string[] { return this.#messages.filter(message => message.source === "interactive" || message.source === "rpc").map(message => message.text); }
+  directRevision(matches: (text: string) => boolean): number {
+    let index = -1;
+    for (let position = this.#messages.length - 1; position >= 0; position--) {
+      const message = this.#messages[position]!;
+      if ((message.source === "interactive" || message.source === "rpc") && matches(message.text)) { index = position; break; }
+    }
+    return index < 0 ? 0 : this.#revision - this.#messages.length + index + 1;
+  }
   snapshot(): AuthorizationSnapshot {
     return { revision: this.#revision, messageCount: this.#messages.length,
       text: this.#messages.map((message, index) => `User message ${index + 1}:\n${message.text}`).join("\n\n") };

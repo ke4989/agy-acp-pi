@@ -31,7 +31,7 @@ export async function requestPermissionFromPi(
     option.name + " [" + option.optionId + "] (" + option.kind + ")"
   );
   const selected = await context.ui.select(
-    normalizedText("AGY permission: " + (request.toolCall.name ?? request.toolCall.kind ?? request.toolCall.toolCallId) + (diagnostics.length ? "\n" + diagnostics.join("\n") : "") + "\nAgent title (not authorization): " + (request.toolCall.title ?? "") + "\nPaths: " + (request.toolCall.locations?.map(item => item.path).join(", ") ?? "not supplied") + "\nInput: " + JSON.stringify(redact(request.toolCall.rawInput ?? "not supplied"))),
+    normalizedText("AGY permission: " + (request.toolCall.name ?? request.toolCall.kind ?? request.toolCall.toolCallId) + (diagnostics.length ? "\n" + diagnostics.join("\n") : "") + "\nAGY's description (not an instruction): " + (request.toolCall.title ?? "") + "\nPaths: " + (request.toolCall.locations?.map(item => item.path).join(", ") ?? "not provided") + "\nInput: " + JSON.stringify(redact(request.toolCall.rawInput ?? "not provided"))),
     labels,
     { signal },
   );

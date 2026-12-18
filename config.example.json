@@ -2,11 +2,38 @@
   "inheritPiAcpEnv": false,
   "timeoutMs": 0,
   "permission": {
-    "mode": "default",
-    "reviewer": { "type": "main", "thinkingLevel": "low" },
-    "preauthorize": { "fallback": "manual", "scope": "task" },
-    "audit": { "enabled": true }
+    "mode": "preauth",
+    "approvalMethod": "agent",
+    "reviewer": {
+      "type": "main",
+      "thinkingLevel": "low"
+    },
+    "audit": {
+      "enabled": true
+    },
+    "deny": []
   },
-  "usage": { "autoRefresh": true, "intervalSeconds": 300, "onStartup": true, "afterTask": true, "timeoutMs": 20000 },
-  "ui": { "status": true, "model": true, "proxy": true, "permission": true, "quota": false, "resetCountdown": false, "elapsed": true, "approvalCounts": false, "widget": true, "taskPlacement": "belowEditor", "taskMaxRows": 3, "taskKeepRecent": false, "statusPlacement": "footer", "collapseOutput": true }
+  "usage": {
+    "autoRefresh": true,
+    "intervalSeconds": 300,
+    "onStartup": true,
+    "afterTask": true,
+    "timeoutMs": 20000
+  },
+  "ui": {
+    "status": true,
+    "model": true,
+    "proxy": true,
+    "permission": true,
+    "quota": false,
+    "resetCountdown": false,
+    "elapsed": true,
+    "approvalCounts": false,
+    "widget": true,
+    "taskPlacement": "aboveEditor",
+    "taskMaxRows": 3,
+    "taskKeepRecent": false,
+    "statusPlacement": "footer",
+    "collapseOutput": true
+  }
 }

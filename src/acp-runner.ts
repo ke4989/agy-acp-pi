@@ -14,6 +14,11 @@ import {
   type PartialToolResult,
 } from "./update-collector.ts";
 
+function withSessionMode(options: ConfigOption[], value: string): ConfigOption[] {
+  const mode = options.find(option => option.category === "mode");
+  return mode ? options.map(option => option === mode && option.type === "select" ? { ...option, currentValue: value } : option)
+    : [...options, { id: "acp-session-mode", name: "Mode", category: "mode", type: "select", currentValue: value, options: [] }];
+}
 export const ACP_REQUEST_TIMEOUT_MS = 30_000;
 const CANCEL_GRACE_MS = 300;
 const CLOSE_GRACE_MS = 300;
@@ -48,6 +53,7 @@ export interface AcpRunOptions {
   readonly onState?: (state: "Connecting" | "Configuring" | "Running") => void;
   readonly onConfigured?: (configuration: Configuration) => void;
   readonly onActivity?: () => void;
+  readonly onBeforePrompt?: () => void;
 }
 
 async function requestBeforeAbort<T>(request: Promise<T>, signal?: AbortSignal, disconnected?: Promise<never>, requestName?: string): Promise<T> {
@@ -57,7 +63,7 @@ async function requestBeforeAbort<T>(request: Promise<T>, signal?: AbortSignal, 
     onAbort = () => reject(new AcpCancelledError());
     if (signal?.aborted) onAbort();
     else signal?.addEventListener("abort", onAbort, { once: true });
-    if (requestName) timer = setTimeout(() => reject(new AcpAdapterError(`ACP ${requestName} request timed out after ${ACP_REQUEST_TIMEOUT_MS}ms (connection/configuration deadline; not a confirmed network timeout)`, undefined, { kind: "acp_timeout" })), ACP_REQUEST_TIMEOUT_MS);
+    if (requestName) timer = setTimeout(() => reject(new AcpAdapterError(`AGY did not answer the ${requestName} request within ${ACP_REQUEST_TIMEOUT_MS} ms (connection and setup deadline; this is not proof of a network problem)`, undefined, { kind: "acp_timeout" })), ACP_REQUEST_TIMEOUT_MS);
   });
   try { return await Promise.race([request, stopped, ...(disconnected ? [disconnected] : [])]); }
   finally { if (onAbort) signal?.removeEventListener("abort", onAbort); clearTimeout(timer); }
@@ -75,7 +81,7 @@ interface AcpCleanupResources {
   readonly terminateProcess?: () => Promise<unknown>;
 }
 
-/** Close session, transport and child process resources in order. */
+/** @internal Exported for focused cleanup regression tests. */
 export async function cleanupAcpResources(
   resources: AcpCleanupResources,
   closeGraceMs = CLOSE_GRACE_MS,
@@ -95,7 +101,7 @@ export async function cleanupAcpResources(
 
 export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> {
   const task = options.task.trim();
-  if (!task && !options.inspectOnly) throw new AcpAdapterError("task must contain non-whitespace text");
+  if (!task && !options.inspectOnly) throw new AcpAdapterError("The AGY task is empty.");
   const cwd = resolve(options.cwd);
   const collector = new UpdateCollector({
     agent: options.config.label,
@@ -112,6 +118,9 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
   let cancelSent = false;
   let configOptions: ConfigOption[] = [];
   let configuration: Configuration | undefined;
+  let reportedMode: string | undefined;
+  let initialMode: string | undefined;
+  const earlyModes: (string | undefined)[] = [];
   let expectedConfiguration: Configuration | undefined;
   const toolCalls = new Map<string, acp.ToolCallUpdate>();
   const replaying = { value: true };
@@ -140,8 +149,13 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
       .onNotification(acp.methods.client.session.update, context => {
         options.onActivity?.();
         const update = context.params.update;
-        if (update.sessionUpdate === "config_option_update") {
-          configOptions = update.configOptions;
+        if (update.sessionUpdate === "config_option_update" || update.sessionUpdate === "current_mode_update") {
+          if (!configuration) {
+            const value = update.sessionUpdate === "current_mode_update" ? update.currentModeId : update.configOptions.find(option => option.category === "mode")?.currentValue;
+            earlyModes.push(typeof value === "string" ? value : undefined);
+          }
+          if (update.sessionUpdate === "config_option_update") { configOptions = update.configOptions; reportedMode = undefined; }
+          else { reportedMode = update.currentModeId; configOptions = withSessionMode(configOptions, reportedMode); }
           if (configuration) {
             try { configuration = snapshot(configOptions, options); options.onConfigured?.(configuration); }
             catch (error) { notificationError = asAdapterError(error, "", "acp_configuration"); rejectNotification(notificationError); }
@@ -153,7 +167,7 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
         }
         if (!replaying.value) collector.accept(update);
       })
-      .onRequest(acp.methods.client.session.requestPermission, context => {
+      .onRequest(acp.methods.client.session.requestPermission, async context => {
         if (notificationError || options.signal?.aborted || options.isCurrent?.() === false) {
           return { outcome: { outcome: "cancelled" } };
         }
@@ -161,15 +175,20 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
         const requested = context.params.toolCall;
         const previous = toolCalls.get(requested.toolCallId);
         const toolCall = { ...previous, ...Object.fromEntries(Object.entries(requested).filter(([, value]) => value != null)), toolCallId: requested.toolCallId };
-        return options.requestPermission({ ...context.params, toolCall });
+        try { return await options.requestPermission({ ...context.params, toolCall }); }
+        catch (error) {
+          notificationError ??= asAdapterError(error, "", "acp_configuration");
+          rejectNotification(notificationError);
+          return { outcome: { outcome: "cancelled" } };
+        }
       })
       .connect(stream);
 
     const activeConnection = connection, activeProcess = process;
     const disconnected: Promise<never> = Promise.race([
       notificationFailed,
-      activeConnection.closed.then(() => { transportClosed = true; throw new AcpAdapterError("ACP transport closed before the pending request completed", undefined, { kind: "acp_connection" }); }),
-      activeProcess.exit.then(async exit => { await boundedRequest(activeConnection.closed, CLOSE_GRACE_MS); throw new AcpAdapterError(`ACP process exited before the pending request completed (code ${exit.code}, signal ${exit.signal})`, undefined, { kind: "acp_connection" }); }),
+      activeConnection.closed.then(() => { transportClosed = true; throw new AcpAdapterError("The connection to AGY closed before the request finished.", undefined, { kind: "acp_connection" }); }),
+      activeProcess.exit.then(async exit => { await boundedRequest(activeConnection.closed, CLOSE_GRACE_MS); throw new AcpAdapterError(`AGY exited before the request finished (code ${exit.code}, signal ${exit.signal}).`, undefined, { kind: "acp_connection" }); }),
     ]);
     disconnected.catch(() => {});
     const agent = connection.agent;
@@ -182,6 +201,7 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
       throw new AcpAdapterError(
         "ACP protocol version mismatch: expected " + acp.PROTOCOL_VERSION +
           ", received " + initialized.protocolVersion,
+        undefined, { kind: "acp_configuration" },
       );
     }
 
@@ -201,6 +221,7 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
           mcpServers: [],
         }), options.signal, disconnected, "session/resume");
         configOptions = resumed.configOptions ?? configOptions;
+        initialMode = resumed.modes?.currentModeId;
       } catch (error) {
         if (error instanceof AcpCancelledError || options.signal?.aborted) throw error;
         throw new AcpAdapterError(
@@ -217,6 +238,7 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
       }), options.signal, disconnected, "session/new");
       sessionId = session.sessionId;
       configOptions = session.configOptions ?? configOptions;
+      initialMode = session.modes?.currentModeId;
       if (supportsClose) {
         closeSession = () => agent.request(acp.methods.agent.session.close, { sessionId: session.sessionId });
       }
@@ -234,7 +256,18 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
       const response = await requestBeforeAbort(agent.request(acp.methods.agent.session.setConfigOption, { sessionId: sessionId!, configId, value }), options.signal, disconnected, "session/set_config_option");
       return response.configOptions;
     });
+    for (const mode of earlyModes) {
+      const withoutMode = configuration.options.filter(option => option.category !== "mode");
+      options.onConfigured?.(snapshot(mode === undefined ? withoutMode : withSessionMode(withoutMode, mode), options));
+    }
     configOptions = configuration.options;
+    for (const mode of [initialMode, reportedMode]) {
+      if (mode === undefined) continue;
+      // Check both reported surfaces before one replaces the other in the snapshot.
+      if (configOptions.some(option => option.category === "mode")) options.onConfigured?.(configuration);
+      configOptions = withSessionMode(configOptions, mode);
+      configuration = snapshot(configOptions, options);
+    }
     expectedConfiguration = configuration;
     options.onConfigured?.(configuration);
     options.onSessionEstablished?.({ sessionId, resumable: supportsResume });
@@ -242,6 +275,7 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
     replaying.value = false;
     if (options.inspectOnly) return { text: "AGY session configuration confirmed.", details: { agent: initialized.agentInfo?.name ?? options.config.label, cwd, updates: [], configuration, durationMs: Date.now() - startedAt } };
     options.signal?.throwIfAborted();
+    options.onBeforePrompt?.();
     phase = "agent_error";
     options.onState?.("Running");
 
@@ -284,14 +318,14 @@ export async function runAcpTask(options: AcpRunOptions): Promise<AcpRunResult> 
 
     if (cancelled || options.signal?.aborted) throw new AcpCancelledError();
     if (notificationError) throw notificationError;
-    if (!promptResult) throw new AcpAdapterError("ACP prompt ended without a response");
+    if (!promptResult) throw new AcpAdapterError("AGY ended the task without a response.");
 
     const final = collector.finish(promptResult.stopReason);
     assertTaskOutcome(final.text, promptResult.stopReason, final.details.updates);
     if (configuration) {
       const latest = snapshot(configOptions, options);
       const requested = expectedConfiguration?.requestedModel || expectedConfiguration?.requestedEffort;
-      if (requested && (latest.modelId !== expectedConfiguration?.modelId || latest.effortId !== expectedConfiguration?.effortId)) throw new AcpAdapterError("AGY changed the confirmed model or effort during execution; requested configuration was not maintained");
+      if (requested && (latest.modelId !== expectedConfiguration?.modelId || latest.effortId !== expectedConfiguration?.effortId)) throw new AcpAdapterError("AGY changed the confirmed model or thinking level during execution; the requested configuration was not maintained");
       configuration = latest;
     }
     return { text: final.text, details: { ...final.details, toolFailures: [...toolCalls.values()].filter(tool => tool.status === "failed").map(tool => ({ id: tool.toolCallId, title: tool.title ?? tool.toolCallId, kind: "tool_error" as const })), agent: initialized.agentInfo?.name ?? options.config.label, configuration, durationMs: Date.now() - startedAt } };

@@ -25,9 +25,9 @@ export function createManagedInference(pi: ExtensionAPI, ctx: ExtensionContext, 
     const diagnostics = { timeoutMs, model: `${settings.provider}/${settings.model}`, thinking: settings.thinkingLevel ?? "low", calls: 0, durationMs: 0 };
     infer.lastRun = diagnostics;
     signal.throwIfAborted();
-    if (!(settings.provider && settings.model)) throw new Error("pi-subagents reviewer requires a configured provider/model; select them in Approval Agent or use Main review");
+    if (!(settings.provider && settings.model)) throw new Error("The pi-subagents review stage needs a provider and model. Choose them in Approval Agent, or use Main review.");
     const model = ctx.modelRegistry.find(settings.provider, settings.model);
-    if (!model) throw new Error("pi-subagents reviewer model is not available");
+    if (!model) throw new Error("The pi-subagents review model is not available.");
     diagnostics.model = `${model.provider}/${model.id}`;
     const task = reviewData(input);
     const id = randomUUID();
